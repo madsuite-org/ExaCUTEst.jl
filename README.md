@@ -30,7 +30,7 @@ differentiation on every backend ExaModels supports.
 
 The problems are also published as one compiled shared library implementing the
 [cnlp ABI](https://cnlplib.madsuite.org), with CPU and CUDA evaluation and no Julia needed to
-use it. It holds the 1285 problems listed in
+use it. It holds the 1345 problems listed in
 `ext/ExaCUTEstExaModelsCompilerExt/library.txt` (those that compile and evaluate), each a
 fixed model at its default SIF parameters, named in lowercase with `-` replaced by `_`
 (`rosenbr`, `ba_l1`). Problems whose models carry buffered subexpressions are left out of
