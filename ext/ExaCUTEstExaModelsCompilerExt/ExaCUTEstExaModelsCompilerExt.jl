@@ -27,8 +27,12 @@ function _prefix(name::AbstractString)
     return Symbol(isdigit(first(s)) ? "_" * s : s)
 end
 
-const LIBRARY = filter(l -> !isempty(l) && !startswith(l, '#'),
-                       strip.(readlines(joinpath(@__DIR__, "library.txt"))))
+# The list is read when the extension precompiles, so it is declared a dependency of the
+# cache: without that, editing only `library.txt` leaves a valid-looking cache that still
+# holds the old list.
+const LIBRARY_FILE = joinpath(@__DIR__, "library.txt")
+include_dependency(LIBRARY_FILE)
+const LIBRARY = filter(l -> !isempty(l) && !startswith(l, '#'), strip.(readlines(LIBRARY_FILE)))
 
 """
     compile_all(ExaCUTEst; path = "@cutest", problems, params = Dict(), T = Float64,
