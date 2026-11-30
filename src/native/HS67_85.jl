@@ -493,6 +493,49 @@ function _hs_bounds(g, ::Type{T}) where {T}
 end
 
 """
+    NativeSlots{N,NS}(which, single)
+
+The slot function of HS67 (`which = :hs67`, N = 3, NS = 8) or HS85 (`:hs85`, 5, 39) as the
+native library evaluates it: callable on the element's variables for the slot values, with
+[`_slot_jac`](@ref) and [`_slot_hess`](@ref) methods for its derivatives. `single` is HS67's
+reading of the Fortran literals (rounded through Float32, CUTEst's reading).
+"""
+struct NativeSlots{N,NS}
+    which::Symbol
+    single::Bool
+end
+
+function _natslots!(p::NativeSlots, x::Vector{Float64}, vals, jac, w, hessw)
+    P(a) = a === nothing ? Ptr{Float64}(C_NULL) : pointer(a)
+    rc = p.which === :hs67 ?
+        ccall(_exn(:exn_hs67_slots), Cint, (Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
+              x, Cint(p.single), P(vals), P(jac), P(w), P(hessw)) :
+        ccall(_exn(:exn_hs85_slots), Cint, (Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
+              x, P(vals), P(jac), P(w), P(hessw))
+    _natcheck(rc, p.which)
+    return nothing
+end
+
+function (p::NativeSlots{N,NS})(v::NTuple{N}) where {N,NS}
+    out = Vector{Float64}(undef, NS)
+    _natslots!(p, Float64[v...], out, nothing, nothing, nothing)
+    return ntuple(s -> out[s], Val(NS))
+end
+
+function _slot_jac(p::NativeSlots{N,NS}, v::NTuple{N,Float64}) where {N,NS}
+    J = Vector{Float64}(undef, NS * N)
+    _natslots!(p, Float64[v...], nothing, J, nothing, nothing)
+    return ntuple(s -> ntuple(a -> J[N * (s - 1) + a], Val(N)), Val(NS))
+end
+
+function _slot_hess(p::NativeSlots{N,NS}, v::NTuple{N,Float64}, w::NTuple{NS,Float64}) where {N,NS}
+    h = Vector{Float64}(undef, N * (N + 1) ÷ 2)
+    _natslots!(p, Float64[v...], nothing, nothing, Float64[w...], h)
+    lt(a, b) = a >= b ? h[a * (a - 1) ÷ 2 + b] : h[b * (b - 1) ÷ 2 + a]
+    return ntuple(a -> ntuple(b -> lt(a, b), Val(N)), Val(N))
+end
+
+"""
     _hs_oracle_model(P, vals, slotof, evars, nslot; T) -> ExaModel
 
 Build an HS67/HS85-shaped model: one `ScalarNonlinearOracle` objective and one
@@ -504,7 +547,7 @@ element type's variables. Derivatives come from ForwardDiff over `vals`; see
 [`_slot_jac`](@ref) and [`_slot_hess`](@ref).
 """
 function _hs_oracle_model(P, vals, slotof, evars::NTuple{N,Symbol},
-                          ::Val{NS}; T = Float64) where {N,NS}
+                          ::Val{NS}; T = Float64, backend = nothing) where {N,NS}
     all(==(1.0), P.varscale) || error("variable scaling is not supported here")
     objrow, conrows, connames, idx = _hs_rows(P, slotof, evars)
     nvar = length(P.varnames)
@@ -585,7 +628,7 @@ function _hs_oracle_model(P, vals, slotof, evars::NTuple{N,Symbol},
         push!(hc, min(idx[a], idx[b]))
     end
 
-    c = ExaModels.ExaCore(T)
+    c = ExaModels.ExaCore(T; backend)
     c, _ = ExaModels.add_var(c, nvar; start = P.x0, lvar = P.lvar, uvar = P.uvar)
     sor = ExaModels.ScalarNonlinearOracle(;
         nvar = nvar, f = fobj, grad! = gobj!, hvp! = hvpobj!,
@@ -686,15 +729,11 @@ reading of the Fortran's bare constants.
 """
 function hs67_model(; T = Float64, backend = nothing,
                     single_literals::Bool = true, maxit::Int = 64)
-    backend === nothing || error(
-        "hs67_model does not take a backend: its oracle callbacks are host " *
-        "loops. Use hs67_kernel_model(; backend = ...), which evaluates the " *
-        "same hs67_elements from KernelAbstractions kernels.")
     P = ExaModelsSIF.sif_decode(sif_problem_path("HS67"); external = :defer)
     _hs67_check_types(P)
-    k = hs67_consts(T; single_literals)
-    vals = v -> hs67_elements(v, k; maxit)
-    return _hs_oracle_model(P, vals, _hs67_slotof, HS67_EVARS, Val(8); T)
+    T === Float64 || error("HS67: the native library evaluates in Float64")
+    vals = NativeSlots{3,8}(:hs67, single_literals)
+    return _hs_oracle_model(P, vals, _hs67_slotof, HS67_EVARS, Val(8); T, backend)
 end
 
 "Check that HS67's decode defers exactly the element types the port covers."
@@ -722,14 +761,11 @@ Fortran's `Y(1..20)`. The objective reads `Y5, Y12, Y13, Y14, Y16, Y17` and
 `C18, C19` from the same cascade. See [`hs85_elements`](@ref).
 """
 function hs85_model(; T = Float64, backend = nothing)
-    backend === nothing || error(
-        "hs85_model does not take a backend: its oracle callbacks are host " *
-        "loops. Use hs85_kernel_model(; backend = ...), which evaluates the " *
-        "same hs85_elements from KernelAbstractions kernels.")
     P = ExaModelsSIF.sif_decode(sif_problem_path("HS85"); external = :defer)
     _hs85_check_types(P)
-    vals = v -> hs85_elements(v)
-    return _hs_oracle_model(P, vals, _hs85_slotof, HS85_EVARS, Val(39); T)
+    T === Float64 || error("HS85: the native library evaluates in Float64")
+    vals = NativeSlots{5,39}(:hs85, false)
+    return _hs_oracle_model(P, vals, _hs85_slotof, HS85_EVARS, Val(39); T, backend)
 end
 
 "Check that HS85's decode defers exactly the element types the port covers."
