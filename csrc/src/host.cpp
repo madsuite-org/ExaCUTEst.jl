@@ -8,6 +8,21 @@ extern "C" {
 
 int64_t exn_abi_version(void) { return 1; }
 
+int exn_blockhv(int64_t ne, int64_t k, const int32_t *idx, const double *vals, const double *v, double *hv) {
+    const int64_t nh = k * (k + 1) / 2;
+    for (int64_t e = 0; e < ne; ++e) {
+        int64_t p = 0;
+        for (int64_t a = 0; a < k; ++a)
+            for (int64_t b = 0; b <= a; ++b, ++p) {
+                double h = vals[nh * e + p];
+                int64_t I = idx[k * e + a] - 1, J = idx[k * e + b] - 1;
+                hv[I] += h * v[J];
+                if (I != J) hv[J] += h * v[I];
+            }
+    }
+    return 0;
+}
+
 #ifndef EXN_HAVE_DEVICE
 int64_t exn_has_device(void) { return 0; }
 #endif

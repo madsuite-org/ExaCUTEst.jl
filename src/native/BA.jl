@@ -168,37 +168,20 @@ compiling it.
 """
 function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
                          rodrigues::Bool = false)
-    # The oracle callbacks run on the CPU, so a backend is refused rather
-    # than ignored: accepting one would misreport the model as being on the
-    # device. `ba_residual` itself is allocation- and branch-free, so a device
-    # path is a matter of calling it from a kernel, not of rewriting it.
-    backend === nothing || error(
-        "ba_oracle_model runs its callbacks on the CPU and takes no backend; " *
-        "ba_kernel_model builds the same model on a backend.")
+    T === Float64 || error("ba_oracle_model: the native library evaluates in Float64")
     P = ExaModelsSIF.sif_decode(sif_problem_path(name); external = :defer)
     obs, rows, isobj = ba_observations(P, T)
     n = length(P.varnames)
     nobs = length(obs)
+    A(v) = ExaModels.convert_array(v, backend)
+    idx = A(Int32[o.idx[k] for k in 1:12, o in obs])
+    yres = A(Float64[o.yres for o in obs]); w = A(Float64[o.w for o in obs]); b = A(Float64[o.b for o in obs])
+    rod = Cint(rodrigues)
+    hbuf = A(zeros(T, 78 * nobs))              # Hessian blocks, for hvp!
 
-    c = ExaModels.ExaCore(T)
+    c = ExaModels.ExaCore(T; backend)
     c, x = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
 
-    # Hessian sparsity: the lower triangle of each observation's 12x12 block,
-    # in the slot order both `hess!` closures below write. Observations that
-    # share a camera or a point repeat a (row, col) pair, and that repetition
-    # is how an entry accumulates the contribution of every observation
-    # touching it, since each `hess!` writes one value per declared entry and
-    # the consumer sums duplicates. Deduplicating would drop all but one.
-    #
-    # BOTH oracle kinds get an explicit `hess!` for this reason. Without one
-    # the scalar oracle's pattern is instead filled from `hvp!`, one product
-    # per column, so every slot carrying the same (row, col) receives the SAME
-    # already-complete second derivative and the repeats multiply the entry by
-    # its multiplicity: measured as a 92% error on BA-L1LS's assembled Hessian
-    # against the reference while `hprod` was exact, because `hprod` never
-    # reads the coordinate path. It also keeps this pattern identical to
-    # `ba_kernel_model`'s, so the two builders are element-wise comparable --
-    # which matters because the element type routes between them.
     hr = Vector{Int}(undef, 78 * nobs)
     hc = Vector{Int}(undef, 78 * nobs)
     let p = 0
@@ -209,65 +192,21 @@ function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
         end
     end
 
+    # (nobs, idx, yres, w, b, rod, x, out) entry points, out a pointer or (sqobj) a Ref
+    sq(name, xv, out::Ptr{Float64}) = ccall(_natfn(name, xv), Cint,
+        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}),
+        nobs, _natptr(idx), _natptr(yres), _natptr(w), _natptr(b), rod, _natptr(xv), out)
+    sq(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(name, xv), Cint,
+        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ref{Float64}),
+        nobs, _natptr(idx), _natptr(yres), _natptr(w), _natptr(b), rod, _natptr(xv), out)
     if isobj
-        # sum of squared residuals
-        f = xv -> begin
-            s = zero(eltype(xv))
-            for o in obs
-                s += ba_row(xv, o; rodrigues)^2
-            end
-            s
-        end
-        grad! = (g, xv) -> begin
-            fill!(g, zero(eltype(g)))
-            for o in obs
-                r = ba_row(xv, o; rodrigues)
-                gr = ba_row_grad(xv, o; rodrigues)
-                for a in 1:12
-                    g[o.idx[a]] += 2 * r * gr[a]
-                end
-            end
-            g
-        end
-        # Gauss-Newton plus the residual-curvature term, i.e. the exact Hessian
-        # of the sum of squares: 2(J'J + sum_i r_i H_i), contracted with v.
-        hvp! = (Hv, xv, v) -> begin
-            fill!(Hv, zero(eltype(Hv)))
-            for o in obs
-                r = ba_row(xv, o; rodrigues)
-                gr = ba_row_grad(xv, o; rodrigues)
-                H = ba_row_hess(xv, o; rodrigues)
-                gv = zero(eltype(Hv))
-                for a in 1:12
-                    gv += gr[a] * v[o.idx[a]]
-                end
-                for a in 1:12
-                    acc = 2 * gr[a] * gv
-                    for b in 1:12
-                        acc += 2 * r * H[a, b] * v[o.idx[b]]
-                    end
-                    Hv[o.idx[a]] += acc
-                end
-            end
-            Hv
-        end
-        # 2 (grad_i grad_i' + r_i H_i) for each observation, lower triangle,
-        # in declared slot order.
-        hess! = (vals, xv) -> begin
-            p = 0
-            for o in obs
-                r = ba_row(xv, o; rodrigues)
-                gr = ba_row_grad(xv, o; rodrigues)
-                H = ba_row_hess(xv, o; rodrigues)
-                for a in 1:12, b in 1:a
-                    vals[p += 1] = 2 * (gr[a] * gr[b] + r * H[a, b])
-                end
-            end
-            vals
-        end
+        f = xv -> (o = Ref(0.0); _natcheck(sq(:exn_ba_sqobj, xv, o), :exn_ba_sqobj); o[])
+        grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(sq(:exn_ba_sqgrad, xv, _natptr(g)), :exn_ba_sqgrad); g)
+        hess! = (vals, xv) -> (_natcheck(sq(:exn_ba_sqhess, xv, _natptr(vals)), :exn_ba_sqhess); vals)
+        hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(Hv, idx, hbuf, v, 12))
         sor = ExaModels.ScalarNonlinearOracle(;
             nvar = n, f = f, grad! = grad!, hvp! = hvp!, hess! = hess!,
-            hess_rows = hr, hess_cols = hc, adapt = Val(true))
+            hess_rows = hr, hess_cols = hc, adapt = Val(false))
         c = ExaModels.objective(c, sor)
     else
         jr = Vector{Int}(undef, 12 * nobs)
@@ -278,38 +217,28 @@ function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
                 jr[p], jc[p] = i, o.idx[a]
             end
         end
+        conhess! = (vals, xv, y) -> begin
+            rc = ccall(_natfn(:exn_ba_conhess, xv), Cint,
+                       (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
+                       nobs, _natptr(idx), _natptr(yres), _natptr(w), rod, _natptr(xv), _natptr(y), _natptr(vals))
+            _natcheck(rc, :exn_ba_conhess)
+            vals
+        end
         vor = ExaModels.VectorNonlinearOracle(;
             nvar = n, ncon = nobs,
             jac_rows = jr, jac_cols = jc, hess_rows = hr, hess_cols = hc,
             lcon = zeros(T, nobs), ucon = zeros(T, nobs),
-            f! = (cv, xv) -> begin
-                for (i, o) in enumerate(obs)
-                    cv[i] = ba_row(xv, o; rodrigues)
-                end
-                cv
-            end,
+            f! = (cv, xv) -> (_natcheck(sq(:exn_ba_cons, xv, _natptr(cv)), :exn_ba_cons); cv),
             jac! = (vals, xv) -> begin
-                p = 0
-                for o in obs
-                    gr = ba_row_grad(xv, o; rodrigues)
-                    for a in 1:12
-                        vals[p += 1] = gr[a]
-                    end
-                end
+                rc = ccall(_natfn(:exn_ba_jac, xv), Cint,
+                           (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}),
+                           nobs, _natptr(idx), _natptr(yres), _natptr(w), rod, _natptr(xv), _natptr(vals))
+                _natcheck(rc, :exn_ba_jac)
                 vals
             end,
-            hess! = (vals, xv, y) -> begin
-                p = 0
-                for (i, o) in enumerate(obs)
-                    H = ba_row_hess(xv, o; rodrigues)
-                    yi = y[i]
-                    for a in 1:12, b in 1:a
-                        vals[p += 1] = yi * H[a, b]
-                    end
-                end
-                vals
-            end,
-            adapt = Val(true))
+            hess! = conhess!,
+            hvp! = (Hv, xv, y, v) -> (fill!(Hv, zero(eltype(Hv))); conhess!(hbuf, xv, y); _nat_blockhv!(Hv, idx, hbuf, v, 12)),
+            adapt = Val(false))
         c = ExaModels.constraint(c, vor)
     end
     return _finish_native(c)

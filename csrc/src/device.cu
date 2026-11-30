@@ -44,9 +44,28 @@ __global__ void k_ba_sqhess(int64_t n, const int32_t *idx, const double *yres, c
 
 }  // namespace
 
+__global__ void k_blockhv(int64_t ne, int64_t k, const int32_t *idx, const double *vals, const double *v, double *hv) {
+    int64_t e = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= ne) return;
+    const int64_t nh = k * (k + 1) / 2;
+    int64_t p = 0;
+    for (int64_t a = 0; a < k; ++a)
+        for (int64_t b = 0; b <= a; ++b, ++p) {
+            double h = vals[nh * e + p];
+            int64_t I = idx[k * e + a] - 1, J = idx[k * e + b] - 1;
+            atomicAdd(&hv[I], h * v[J]);
+            if (I != J) atomicAdd(&hv[J], h * v[I]);
+        }
+}
+
 extern "C" {
 
 int64_t exn_has_device(void) { return 1; }
+
+int exn_blockhv_d(int64_t ne, int64_t k, const int32_t *idx, const double *vals, const double *v, double *hv) {
+    if (ne > 0) k_blockhv<<<blocks(ne), THREADS>>>(ne, k, idx, vals, v, hv);
+    return finish();
+}
 
 int exn_ba_cons_d(int64_t n, const int32_t *idx, const double *yres, const double *w, const double *b,
                   int rod, const double *x, double *c) {

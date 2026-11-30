@@ -25,6 +25,13 @@ int64_t exn_abi_version(void);
 /* 1 if this build has the _d functions (a GPU build), 0 otherwise. */
 int64_t exn_has_device(void);
 
+/* Hessian-vector product from element Hessian blocks: vals holds K(K+1)/2 lower-triangle
+ * entries per element (a = 1..K, b = 1..a) at the variables idx (K x ne); Hv += H v, with H
+ * the symmetric matrix the blocks assemble to (an entry whose two variables coincide is a
+ * diagonal entry, counted once, as a coordinate-format consumer counts it). */
+int exn_blockhv(int64_t ne, int64_t k, const int32_t *idx, const double *vals, const double *v, double *hv);
+int exn_blockhv_d(int64_t ne, int64_t k, const int32_t *idx, const double *vals, const double *v, double *hv);
+
 /* ── BA-L*: one row (or least-squares term) per observation, K = 12 ──────────────────
  * r_e = ba_residual(x[idx[:, e]], yres[e]); row e is w[e] * r_e - b[e]. */
 
