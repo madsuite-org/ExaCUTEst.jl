@@ -48,6 +48,9 @@ _natptr(a::Array) = pointer(a)
 _natfn(name::Symbol, a::AbstractArray) =
     _natkind(a) === :host ? _exn(name, :host) : _exn(Symbol(name, :_d), _natkind(a))
 
+# The first entry of a (possibly device) vector, as a host value.
+_nat_first(y::AbstractArray) = y[1]
+
 _natcheck(rc, name) = rc == 0 || error("exacutest_natives: $name returned $rc")
 
 # H v += blocks (K(K+1)/2 lower-triangle entries per element at the variables idx).

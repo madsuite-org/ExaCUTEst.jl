@@ -320,10 +320,10 @@ function hs88_row_hess(x, idx::NTuple{N,Int}, w, c::HS88Constants) where {N}
     return w .* H
 end
 
-# Built behind a Val barrier so the closures below see a concrete N.
+# The row's callbacks evaluate EVAL through the native library (exn_hs88_*).
 function _hs88_constraint!(core, ::Val{N}, idx::NTuple{N,Int}, nvar::Int,
                            w::T, cst::T, lcon::T, ucon::T) where {N,T}
-    c = hs88_cached_constants(T)
+    T === Float64 || error("HS88-92: the native library evaluates in Float64")
     jr = ones(Int, N)
     jc = Int[idx[k] for k in 1:N]
     nh = (N * (N + 1)) ÷ 2
@@ -336,31 +336,30 @@ function _hs88_constraint!(core, ::Val{N}, idx::NTuple{N,Int}, nvar::Int,
             hr[q], hc[q] = max(i, j), min(i, j)
         end
     end
+    id32 = ExaModels.convert_array(Int32[idx...], core.backend)   # on the model's backend
     vor = ExaModels.VectorNonlinearOracle(;
         nvar = nvar, ncon = 1,
         jac_rows = jr, jac_cols = jc, hess_rows = hr, hess_cols = hc,
         lcon = T[lcon], ucon = T[ucon],
         f! = (cv, xv) -> begin
-            cv[1] = hs88_row_value(xv, idx, w, cst, c)
+            rc = ccall(_natfn(:exn_hs88_cons, xv), Cint, (Int64, Ptr{Int32}, Float64, Float64, Ptr{Float64}, Ptr{Float64}),
+                       N, _natptr(id32), w, cst, _natptr(xv), _natptr(cv))
+            _natcheck(rc, :exn_hs88_cons)
             cv
         end,
         jac! = (vals, xv) -> begin
-            g = hs88_row_grad(xv, idx, w, c)
-            for a in 1:N
-                vals[a] = g[a]
-            end
+            rc = ccall(_natfn(:exn_hs88_jac, xv), Cint, (Int64, Ptr{Int32}, Float64, Ptr{Float64}, Ptr{Float64}),
+                       N, _natptr(id32), w, _natptr(xv), _natptr(vals))
+            _natcheck(rc, :exn_hs88_jac)
             vals
         end,
         hess! = (vals, xv, y) -> begin
-            H = hs88_row_hess(xv, idx, w, c)
-            y1 = y[1]
-            q = 0
-            for a in 1:N, b in 1:a
-                vals[q += 1] = y1 * H[a, b]
-            end
+            rc = ccall(_natfn(:exn_hs88_hess, xv), Cint, (Int64, Ptr{Int32}, Float64, Ptr{Float64}, Float64, Ptr{Float64}),
+                       N, _natptr(id32), w, _natptr(xv), Float64(_nat_first(y)), _natptr(vals))
+            _natcheck(rc, :exn_hs88_hess)
             vals
         end,
-        adapt = Val(true))
+        adapt = Val(false))
     return ExaModels.constraint(core, vor)
 end
 
@@ -378,17 +377,8 @@ a changed SIF errors instead of quietly building the wrong model.
 """
 function hs88_92_model(name::AbstractString; T = Float64, backend = nothing,
                       kwargs...)
-    # This builder's oracle callbacks are host loops, which cannot index a
-    # device array; accepting `backend` here would misreport the model as
-    # living on the device. `hs88_92_kernel_model` is the one that takes a
-    # backend.
-    backend === nothing || error(
-        "hs88_92_model does not take a backend: its oracle callbacks are host " *
-        "loops. Use hs88_92_kernel_model(name; backend = ...), which " *
-        "evaluates the same hs88_eval from KernelAbstractions kernels.")
-
     p = _hs88_92_parts(name, T)
-    core = ExaModels.ExaCore(T)
+    core = ExaModels.ExaCore(T; backend)
     core, x = ExaModels.add_var(core, p.nvar; start = p.x0,
                                 lvar = p.lvar, uvar = p.uvar)
     core, _ = ExaModels.add_obj(core,
