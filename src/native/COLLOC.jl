@@ -562,9 +562,7 @@ function colloc_model(name::AbstractString, sysfor, ::Val{NX}, ::Val{NU};
     # The oracle's callbacks run on the CPU, so a backend is refused rather
     # than ignored: accepting one would misreport the model as living on the
     # device. `colloc` itself is allocation- and branch-free and so GPU-safe.
-    backend === nothing || error(
-        "$name: colloc_model does not take a backend -- the COLLOC oracle's " *
-        "callbacks run on the CPU. `colloc` itself is GPU-safe.")
+    T === Float64 || error("$name: the native library evaluates in Float64")
     D = _colloc_decode(name, sysfor, Val(NX), Val(NU); T, ref_param_rounding,
                        kwargs...)
     (; elems, nv) = D
@@ -573,57 +571,32 @@ function colloc_model(name::AbstractString, sysfor, ::Val{NX}, ::Val{NU};
 
     # --- the external part, as an oracle over `colloc`
     nel = length(elems)
-    zbuf = Vector{T}(undef, nv)
-    gbuf = Vector{T}(undef, nv)
-    hbuf = Matrix{T}(undef, nv, nv)
-    # One config per model, shared by every element: CollocRowFun is a struct,
-    # so all the elements' functions have the same type and so the same AD tag.
-    gcfg = ForwardDiff.GradientConfig(CollocRowFun(sys, elems[1]), zbuf,
-                                      ForwardDiff.Chunk{nv}())
-    hcfg = element_hessian ?
-        ForwardDiff.HessianConfig(CollocRowFun(sys, elems[1]), zbuf,
-                                  ForwardDiff.Chunk{nv}()) : nothing
+    A(v) = ExaModels.convert_array(v, backend)
+    sysid, sp = sys isa CarODE ? (Cint(1), Float64[sys.fric]) :
+                sys isa OrbitODE ? (Cint(2), Float64[sys.hm, sys.hv, sys.hg, sys.hf, sys.p32]) :
+                error("$name: no native COLLOC system for $(typeof(sys))")
+    dsp = A(sp)
+    idx = A(Int32[collocvar(e, k) for k in 1:nv, e in elems])
+    tt = A(Float64[e.t for e in elems]); t1 = A(Float64[e.t1 for e in elems])
+    eid = A(Int32[e.id for e in elems]); erow = A(Int32[e.row for e in elems]); ew = A(Float64[e.w for e in elems])
+    cl(fn, xv, out) = ccall(_natfn(fn, xv), Cint,
+        (Cint, Ptr{Float64}, Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Int32}, Ptr{Int32}, Ptr{Float64},
+         Ptr{Float64}, Ptr{Float64}),
+        sysid, _natptr(dsp), nel, _natptr(idx), _natptr(tt), _natptr(t1), _natptr(eid), _natptr(erow), _natptr(ew),
+        _natptr(xv), _natptr(out))
 
-    f! = (res, xv) -> begin
-        Base.require_one_based_indexing(res)
-        fill!(res, zero(eltype(res)))
-        for e in elems
-            collocgather!(zbuf, xv, e)
-            res[e.row] += e.w * CollocRowFun(sys, e)(zbuf)
-        end
-        nothing
-    end
-    jac! = (vals, xv) -> begin
-        Base.require_one_based_indexing(vals)
-        p = 0
-        for e in elems
-            collocgather!(zbuf, xv, e)
-            ForwardDiff.gradient!(gbuf, CollocRowFun(sys, e), zbuf, gcfg)
-            for k in 1:nv
-                vals[p+k] = e.w * gbuf[k]
-            end
-            p += nv
-        end
-        nothing
-    end
+    f! = (res, xv) -> (fill!(res, zero(eltype(res))); _natcheck(cl(:exn_colloc_cons, xv, res), :exn_colloc_cons); nothing)
+    jac! = (vals, xv) -> (_natcheck(cl(:exn_colloc_jac, xv, vals), :exn_colloc_jac); nothing)
     hess! = (vals, xv, y) -> begin
-        Base.require_one_based_indexing(vals)
-        p = 0
-        for e in elems
-            collocgather!(zbuf, xv, e)
-            ForwardDiff.hessian!(hbuf, CollocRowFun(sys, e), zbuf, hcfg)
-            wy = e.w * y[e.row]
-            for a in 1:nv, b in 1:a
-                p += 1
-                vals[p] = wy * hbuf[a, b]
-            end
-        end
+        rc = ccall(_natfn(:exn_colloc_hess, xv), Cint,
+            (Cint, Ptr{Float64}, Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Int32}, Ptr{Int32}, Ptr{Float64},
+             Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
+            sysid, _natptr(dsp), nel, _natptr(idx), _natptr(tt), _natptr(t1), _natptr(eid), _natptr(erow), _natptr(ew),
+            _natptr(xv), _natptr(y), _natptr(vals))
+        _natcheck(rc, :exn_colloc_hess)
         nothing
     end
 
-    # Lower triangle of each element's dense nv x nv block. Pairs repeat
-    # across elements (Q sits in every one); ExaModels sums coordinate
-    # duplicates, and its hprod walks the entries additively.
     hstruct! = (rows, cols) -> begin
         for e in elems, a in 1:nv, b in 1:a
             i, j = collocvar(e, a), collocvar(e, b)
