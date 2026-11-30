@@ -272,9 +272,6 @@ function parkch_stratec_model(name::AbstractString; T = Float64, backend = nothi
     # The Hessian cache below is a mutable host array and `hielow_loglik`
     # indexes its scratch at a runtime node number, so these callbacks run on
     # the CPU; claiming a backend would misreport where the model runs.
-    backend === nothing || error(
-        "parkch_stratec_model's callbacks are host loops over hielow_loglik " *
-        "and run on the CPU; use logit_kernel_model for a backend")
     name in ("PARKCH", "STRATEC") ||
         error("parkch_stratec_model handles PARKCH and STRATEC, not $name")
 
@@ -298,61 +295,7 @@ function parkch_stratec_model(name::AbstractString; T = Float64, backend = nothi
     idx = ntuple(i -> e.varmap[Symbol(:B, i)], d.ncoef)
     length(unique(idx)) == d.ncoef ||
         error("$name: B1..B$(d.ncoef) do not map to distinct variables")
-
-    n = length(P.varnames)
-    nc = d.ncoef
-    wT, cT = T(w), T(g.constant)
-
-    loglik = b -> hielow_loglik(b, d)
-
-    # Work buffers and the point-keyed Hessian cache. `bbuf` is the gathered
-    # coefficient vector, `hpt` the point the cached `Hc` belongs to -- NaN so
-    # the first call always misses.
-    bbuf = zeros(T, nc)
-    hpt = fill(T(NaN), nc)
-    Hc = zeros(T, nc, nc)
-    gcfg = ForwardDiff.GradientConfig(loglik, bbuf, ForwardDiff.Chunk{nc}())
-    hcfg = ForwardDiff.HessianConfig(loglik, bbuf, ForwardDiff.Chunk{nc}())
-
-    fbuf = zeros(T, nc)
-    f = x -> wT * hielow_loglik(_hielow_gather!(fbuf, x, idx), d) - cT
-
-    grad! = (gv, xv) -> begin
-        fill!(gv, zero(eltype(gv)))
-        gb = ForwardDiff.gradient(loglik, _hielow_gather!(bbuf, xv, idx), gcfg)
-        for a in 1:nc
-            gv[idx[a]] += wT * gb[a]
-        end
-        gv
-    end
-
-    # One AD pass per point, reused by every column ExaModels asks for.
-    hess_at! = xv -> begin
-        b = _hielow_gather!(bbuf, xv, idx)
-        if b != hpt
-            ForwardDiff.hessian!(Hc, loglik, b, hcfg)
-            copyto!(hpt, b)
-        end
-        Hc
-    end
-
-    hvp! = (Hv, xv, v) -> begin
-        fill!(Hv, zero(eltype(Hv)))
-        _hielow_hv!(Hv, hess_at!(xv), v, idx, wT)
-    end
-
-    # Dense lower triangle of the coefficient block: 120 entries for PARKCH,
-    # 55 for STRATEC. Every coefficient appears in every observation's utility
-    # (through the nest scale if nowhere else), so the block really is dense.
-    hr = [max(idx[a], idx[b]) for a in 1:nc for b in 1:a]
-    hc = [min(idx[a], idx[b]) for a in 1:nc for b in 1:a]
-
-    c = ExaModels.ExaCore(T)
-    c, x = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
-    c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
-        nvar = n, f = f, grad! = grad!, hvp! = hvp!,
-        hess_rows = hr, hess_cols = hc, adapt = Val(true)))
-    return _finish_native(c)
+    return _hielow_native_model(name, P, d, idx, w, g.constant; T, backend)
 end
 
 """

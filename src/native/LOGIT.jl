@@ -325,6 +325,51 @@ end
 # assumed, because a silent shape change would be a silently wrong model.
 
 """
+    _hielow_native_model(name, P, d, idx, w, cst; T, backend) -> ExaModel
+
+The model of a HieLoW problem (AKIVA, HIELOW, PARKCH, STRATEC): objective
+`w * L(x[idx]) - cst`, `L` the hierarchical logit log-likelihood of the data `d`, evaluated
+by the native library (exn_hielow_*), with the dense Hessian over the coefficients.
+"""
+function _hielow_native_model(name, P, d::HieLoWData, idx::NTuple{NC,Int}, w, cst;
+                              T = Float64, backend = nothing) where {NC}
+    T === Float64 || error("$name: the native library evaluates in Float64")
+    A(v) = ExaModels.convert_array(v, backend)
+    ar, th, ul = A(Int32.(d.arbre)), A(Int32.(d.theta)), A(Int32.(d.utleng))
+    uc, ua, ch = A(Int32.(d.utcoef)), A(Int32.(d.utcara)), A(Int32.(d.chosen))
+    ca, di = A(Float64.(d.caract)), A(UInt8.(d.disp))
+    id32 = A(Int32[idx...])
+    nn, nc, no, nm = d.nnoeud, d.ncoef, d.nobs, size(d.utcoef, 2)
+    wf = Float64(w)
+    hbuf = A(zeros(T, nc * (nc + 1) ÷ 2))
+    hl(fn, xv, out::Ptr{Float64}) = ccall(_natfn(fn, xv), Cint,
+        (Int64, Int64, Int64, Int64, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32},
+         Ptr{Float64}, Ptr{UInt8}, Ptr{Int32}, Float64, Ptr{Float64}, Ptr{Float64}),
+        nn, nc, no, nm, _natptr(ar), _natptr(th), _natptr(ul), _natptr(uc), _natptr(ua), _natptr(ch),
+        _natptr(ca), _natptr(di), _natptr(id32), wf, _natptr(xv), out)
+    hl(fn, xv, out::Base.RefValue{Float64}) = ccall(_natfn(fn, xv), Cint,
+        (Int64, Int64, Int64, Int64, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32},
+         Ptr{Float64}, Ptr{UInt8}, Ptr{Int32}, Float64, Ptr{Float64}, Ref{Float64}),
+        nn, nc, no, nm, _natptr(ar), _natptr(th), _natptr(ul), _natptr(uc), _natptr(ua), _natptr(ch),
+        _natptr(ca), _natptr(di), _natptr(id32), wf, _natptr(xv), out)
+
+    f = xv -> (o = Ref(0.0); _natcheck(hl(:exn_hielow_obj, xv, o), :exn_hielow_obj); o[] - cst)
+    grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(hl(:exn_hielow_grad, xv, _natptr(g)), :exn_hielow_grad); g)
+    hess! = (vals, xv) -> (_natcheck(hl(:exn_hielow_hess, xv, _natptr(vals)), :exn_hielow_hess); vals)
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(Hv, reshape(id32, nc, 1), hbuf, v, nc))
+
+    n = length(P.varnames)
+    hr = [max(idx[a], idx[b]) for a in 1:nc for b in 1:a]
+    hc = [min(idx[a], idx[b]) for a in 1:nc for b in 1:a]
+    c = ExaModels.ExaCore(T; backend)
+    c, _ = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
+    c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
+        nvar = n, f = f, grad! = grad!, hvp! = hvp!, hess! = hess!,
+        hess_rows = hr, hess_cols = hc, adapt = Val(false)))
+    return _finish_native(c)
+end
+
+"""
     logit_oracle_model(name; T = Float64, backend = nothing) -> ExaModel
 
 Build AKIVA or HIELOW as an `ExaModel` whose objective callbacks are
@@ -341,13 +386,11 @@ Refuses a `backend`. For a model whose objective callbacks run on a device, see
 [`logit_kernel_model`](@ref), which evaluates the same log-likelihood in
 KernelAbstractions kernels over the estimation sample.
 """
+
 function logit_oracle_model(name::AbstractString; T = Float64, backend = nothing)
     # `hielow_loglik` indexes two scratch vectors at a runtime node number, so
     # these callbacks are host loops; accepting a backend would misreport where
     # the model runs. `logit_kernel_model` is the device path.
-    backend === nothing || error(
-        "logit_oracle_model's callbacks are host loops over hielow_loglik and " *
-        "run on the CPU; use logit_kernel_model for a backend")
     P = ExaModelsSIF.sif_decode(sif_problem_path(name); external = :defer)
     haskey(P.external_types, "LIKE") ||
         error("$name: expected a deferred LIKE element type, found " *
@@ -366,39 +409,7 @@ function logit_oracle_model(name::AbstractString; T = Float64, backend = nothing
     length(unique(idx)) == d.ncoef ||
         error("$name: B1..B$(d.ncoef) do not map to distinct variables")
 
-    n = length(P.varnames)
-    wT, cT = T(w), T(g.constant)
-    gather(x) = [x[i] for i in idx]
-    f = x -> wT * hielow_loglik(gather(x), d) - cT
-
-    c = ExaModels.ExaCore(T)
-    c, x = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
-
-    # ncoef is 2 or 3, so the objective block is dense and tiny.
-    hr = [idx[a] >= idx[b] ? idx[a] : idx[b] for a in 1:d.ncoef for b in 1:a]
-    hc = [idx[a] >= idx[b] ? idx[b] : idx[a] for a in 1:d.ncoef for b in 1:a]
-
-    nc = Val(d.ncoef)
-    grad! = (gv, xv) -> begin
-        fill!(gv, zero(eltype(gv)))
-        gb = _fd_gradient(b -> hielow_loglik(b, d), gather(xv), nc)
-        for a in 1:d.ncoef
-            gv[idx[a]] += wT * gb[a]
-        end
-        gv
-    end
-    hvp! = (Hv, xv, v) -> begin
-        fill!(Hv, zero(eltype(Hv)))
-        H = _fd_hessian(b -> hielow_loglik(b, d), gather(xv), nc)
-        for a in 1:d.ncoef, b in 1:d.ncoef
-            Hv[idx[a]] += wT * H[a, b] * v[idx[b]]
-        end
-        Hv
-    end
-    c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
-        nvar = n, f = f, grad! = grad!, hvp! = hvp!,
-        hess_rows = hr, hess_cols = hc, adapt = Val(true)))
-    return _finish_native(c)
+    return _hielow_native_model(name, P, d, idx, w, g.constant; T, backend)
 end
 
 """
