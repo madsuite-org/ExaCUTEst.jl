@@ -63,7 +63,7 @@ function ExaModelsCompiler.compile_all(
         0 <= k < n || throw(ArgumentError("chunk = ($k, $n): need 0 <= k < N"))
         names = names[(k + 1):n:end]   # interleaved, so large and small problems spread out
     end
-    bad = filter(in(native), names)
+    bad = filter(n -> n in native && !haskey(ExaCUTEst.NATIVE_CORES, n), names)
     isempty(bad) || throw(ArgumentError("native models cannot be compiled: $(join(bad, ", "))"))
     pairs = [_prefix(n) => n for n in names]
     allunique(first.(pairs)) || throw(ArgumentError("two problems map to one prefix"))
@@ -71,14 +71,9 @@ function ExaModelsCompiler.compile_all(
     kept = Set(first.(select([p => nothing for p in first.(pairs)]; only, exclude)))
     models = map(filter(p -> first(p) in kept, pairs)) do (prefix, name)
         p = Dict{String, Any}(get(params, name, Dict{String, Any}()))
-        prefix => ExaModelsSIF.sif_core(ExaCUTEst.sif_problem_path(name); T, params = p)
-    end
-    # The device tier does not take buffered subexpressions, which the decoder emits
-    # for wide nontrivial groups; such problems are left out of a device library.
-    if get(kwargs, :device, :cpu) !== :cpu
-        buffered = [first(m) for m in models if !isempty(last(m).subexprs)]
-        isempty(buffered) || @warn "left out of the device library (buffered subexpressions): $(join(buffered, ", "))"
-        models = [m for m in models if isempty(last(m).subexprs)]
+        core = haskey(ExaCUTEst.NATIVE_CORES, name) ? ExaCUTEst.NATIVE_CORES[name](; T) :
+               ExaModelsSIF.sif_core(ExaCUTEst.sif_problem_path(name); T, params = p)
+        prefix => core
     end
     return compile_library(path, models...; kwargs...)
 end

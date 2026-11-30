@@ -352,7 +352,7 @@ function parkch_stratec_model(name::AbstractString; T = Float64, backend = nothi
     c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
         nvar = n, f = f, grad! = grad!, hvp! = hvp!,
         hess_rows = hr, hess_cols = hc, adapt = Val(true)))
-    return ExaModels.ExaModel(c)
+    return _finish_native(c)
 end
 
 """

@@ -117,6 +117,21 @@ measurement.
 function vandanium_model(name::AbstractString; T = Float64, backend = nothing,
                          prod = :auto, single_xx::Bool = true,
                          ref_param_rounding::Bool = false)
+    P = _vandanium_problem(name; single_xx, ref_param_rounding)
+    return ExaModelsSIF.build_exa(P; T, backend, prod)
+end
+
+"""
+    vandanium_core(name; T = Float64, backend = nothing, single_xx = true,
+                   ref_param_rounding = false) -> ExaCore
+
+The `ExaCore` of [`vandanium_model`](@ref), for compiling it.
+"""
+vandanium_core(name::AbstractString; T = Float64, backend = nothing, single_xx::Bool = true,
+               ref_param_rounding::Bool = false) =
+    ExaModelsSIF.build_core(_vandanium_problem(name; single_xx, ref_param_rounding); T, backend)
+
+function _vandanium_problem(name::AbstractString; single_xx::Bool, ref_param_rounding::Bool)
     P = ExaModelsSIF.sif_decode(sif_problem_path(name); external = :defer)
     haskey(P.external_types, "BSPLINE") ||
         error("$name: expected a deferred BSPLINE element type, found " *
@@ -141,5 +156,5 @@ function vandanium_model(name::AbstractString; T = Float64, backend = nothing,
     folded > 0 || error("$name: no elements folded; the SIF structure changed")
     # nothing external remains, so the decoder can build it unaided
     delete!(P.external_types, "BSPLINE")
-    return ExaModelsSIF.build_exa(P; T, backend, prod)
+    return P
 end

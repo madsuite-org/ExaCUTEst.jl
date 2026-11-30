@@ -21,17 +21,14 @@
 include("native/HS68_69.jl")
 include("native/BA.jl")
 # after BA.jl: the kernel path reuses ba_observations/ba_residual from it
-include("native/BA_gpu.jl")
 include("native/VANDANIUM.jl")
 include("native/HS88_92.jl")
 include("native/LOGIT.jl")
 # after LOGIT.jl: the kernel path reuses HieLoWData and hielow_data from it,
 # and serves PARKCH and STRATEC as well as AKIVA and HIELOW
-include("native/LOGIT_gpu.jl")
 include("native/SARO.jl")
 # after SARO.jl: the kernel path reuses saro_stage_values, saro_stage_data,
 # saro_tables, saro_stages and SARO_EVARS from it
-include("native/SARO_gpu.jl")
 include("native/HS67_85.jl")
 # after LOGIT.jl: PARKCH/STRATEC reuse hielow_parse/hielow_loglik, because their
 # SIFs append the SAME SUBROUTINE HIELOW (204 lines byte-identical once
@@ -40,18 +37,15 @@ include("native/PARKCH_STRATEC.jl")
 include("native/JIMACK.jl")
 # after JIMACK.jl: the kernel path reuses JimackElement, jimack_elements and
 # the element value and derivative functions from it
-include("native/JIMACK_gpu.jl")
 # CAR2/ORBIT2 share one file: their SIFs append the SAME `COLLOC` driver, and
 # only the FSYS right-hand side differs (see the header there)
 include("native/COLLOC.jl")
 # after COLLOC.jl: the kernel path reuses `colloc`, the two FSYS structs,
 # CollocElem/collocvar and the shared decode and SIMD-core helpers
-include("native/COLLOC_gpu.jl")
 include("native/RAYBENDS.jl")
 # after RAYBENDS.jl: the kernel path reuses raybends_time/raybends_grad/
 # raybends_hvp, bleachng_conc and its derivative sweeps, the decode helpers
 # and _rb_hess_pattern
-include("native/RAYBENDS_gpu.jl")
 
 # The BA-L* family has two builders and the element type picks between them.
 #
@@ -75,8 +69,8 @@ include("native/RAYBENDS_gpu.jl")
 # `isbitstype` is necessary rather than sufficient -- a bits type KA happens
 # to have no atomic for raises the same error, which names the type.
 _ba_model(p::AbstractString; T = Float64, kwargs...) =
-    isbitstype(T) ? ba_kernel_model(p; T, kwargs...) :
-                    ba_oracle_model(p; T, kwargs...)
+    _KERNELS[] && isbitstype(T) ? ba_kernel_model(p; T, kwargs...) :
+                                  ba_oracle_model(p; T, kwargs...)
 
 # JIMACK likewise has two builders that the element type picks between, and for
 # the same reason: `jimack_kernel_model`'s objective gradient and its
@@ -94,8 +88,8 @@ _ba_model(p::AbstractString; T = Float64, kwargs...) =
 # the device `hess!` be a pure write with no atomics, which is why it is
 # bitwise reproducible across backends where a deduplicated one would not be.
 _jimack_model(; T = Float64, kwargs...) =
-    isbitstype(T) ? jimack_kernel_model(; T, kwargs...) :
-                    jimack_model(; T, kwargs...)
+    _KERNELS[] && isbitstype(T) ? jimack_kernel_model(; T, kwargs...) :
+                                  jimack_model(; T, kwargs...)
 
 # AKIVA, HIELOW, PARKCH and STRATEC are registered to their kernel builders
 # too, and need no element-type gate for the same reason the HS kernels do not:
@@ -134,6 +128,38 @@ _jimack_model(; T = Float64, kwargs...) =
 # kernel uses `KernelAbstractions.@atomic` and all three precisions build and
 # evaluate through them.
 
+# The kernel builders evaluate the native models from KernelAbstractions kernels, on any
+# backend. They live in the KernelAbstractions extension, so a process that does not load
+# KernelAbstractions (a compiled library carrying these models, for one) does not load it,
+# or GPUCompiler, through ExaCUTEst. Until the extension loads, the native models are the
+# host builders, which evaluate the same functions in host loops.
+function ba_kernel_model end
+function jimack_kernel_model end
+function hs67_kernel_model end
+function hs85_kernel_model end
+function hs88_92_kernel_model end
+function hs88_kernel_model end
+function hs89_kernel_model end
+function hs90_kernel_model end
+function hs91_kernel_model end
+function hs92_kernel_model end
+function logit_kernel_model end
+function akiva_kernel_model end
+function hielow_kernel_model end
+function parkch_kernel_model end
+function stratec_kernel_model end
+function saro_kernel_model end
+function saromm_kernel_model end
+function colloc_kernel_model end
+function car2_kernel_model end
+function orbit2_kernel_model end
+function raybends_kernel_model end
+function bleachng_kernel_model end
+
+# Set by the extension when it loads.
+const _KERNELS = Ref(false)
+_kernel_or_host(kernel, host) = (; kwargs...) -> _KERNELS[] ? kernel(; kwargs...) : host(; kwargs...)
+
 """
     NATIVE_MODELS :: Dict{String,Function}
 
@@ -149,24 +175,88 @@ const NATIVE_MODELS = Dict{String,Function}(
                "BA-L49", "BA-L49LS", "BA-L52", "BA-L52LS", "BA-L73", "BA-L73LS"))...,
     (p => (; kwargs...) -> vandanium_model(p; kwargs...)
      for p in ("VANDANIUMS", "VANDANMSLS"))...,
-    "HS88" => hs88_kernel_model,
-    "HS89" => hs89_kernel_model,
-    "HS90" => hs90_kernel_model,
-    "HS91" => hs91_kernel_model,
-    "HS92" => hs92_kernel_model,
-    "AKIVA" => akiva_kernel_model,
-    "HIELOW" => hielow_kernel_model,
-    "SARO" => saro_kernel_model,
-    "SAROMM" => saromm_kernel_model,
-    "HS67" => hs67_kernel_model,
-    "HS85" => hs85_kernel_model,
-    "PARKCH" => parkch_kernel_model,
-    "STRATEC" => stratec_kernel_model,
+    "HS88" => _kernel_or_host(hs88_kernel_model, hs88_model),
+    "HS89" => _kernel_or_host(hs89_kernel_model, hs89_model),
+    "HS90" => _kernel_or_host(hs90_kernel_model, hs90_model),
+    "HS91" => _kernel_or_host(hs91_kernel_model, hs91_model),
+    "HS92" => _kernel_or_host(hs92_kernel_model, hs92_model),
+    "AKIVA" => _kernel_or_host(akiva_kernel_model, akiva_model),
+    "HIELOW" => _kernel_or_host(hielow_kernel_model, hielow_model),
+    "SARO" => _kernel_or_host(saro_kernel_model, saro_model),
+    "SAROMM" => _kernel_or_host(saromm_kernel_model, saromm_model),
+    "HS67" => _kernel_or_host(hs67_kernel_model, hs67_model),
+    "HS85" => _kernel_or_host(hs85_kernel_model, hs85_model),
+    "PARKCH" => _kernel_or_host(parkch_kernel_model, parkch_model),
+    "STRATEC" => _kernel_or_host(stratec_kernel_model, stratec_model),
     "JIMACK" => _jimack_model,
-    "CAR2" => car2_kernel_model,
-    "ORBIT2" => orbit2_kernel_model,
-    "RAYBENDS" => raybends_kernel_model,
-    "BLEACHNG" => bleachng_kernel_model,
+    "CAR2" => _kernel_or_host(car2_kernel_model, car2_model),
+    "ORBIT2" => _kernel_or_host(orbit2_kernel_model, orbit2_model),
+    "RAYBENDS" => _kernel_or_host(raybends_kernel_model, raybends_model),
+    "BLEACHNG" => _kernel_or_host(bleachng_kernel_model, bleachng_model),
+)
+
+"""
+External-Fortran problems whose native model is an ordinary ExaModel (no oracle), by
+problem name, mapped to a builder of its `ExaCore`. These can be compiled.
+"""
+# Building an external-Fortran problem's ExaCore for compilation: the native builders end
+# in `_finish_native`, which returns the core instead of the model while this is set.
+# Build-time only, and not reentrant.
+const _RETURN_CORE = Ref(false)
+
+# ForwardDiff on a `Vector` chooses its chunk size from the length at run time, which leaves
+# the result type uninferred (and `juliac --trim=safe` unable to compile the caller). With
+# the length in the type the calls are type-stable.
+_fd_gradient(f, v::AbstractVector, ::Val{N}) where {N} =
+    ForwardDiff.gradient(f, v, ForwardDiff.GradientConfig(f, v, ForwardDiff.Chunk{N}()))
+_fd_hessian(f, v::AbstractVector, ::Val{N}) where {N} =
+    ForwardDiff.hessian(f, v, ForwardDiff.HessianConfig(f, v, ForwardDiff.Chunk{N}()))
+_finish_native(c; kwargs...) = _RETURN_CORE[] ? c : ExaModels.ExaModel(c; kwargs...)
+
+function _native_core(build)
+    _RETURN_CORE[] = true
+    try
+        return build()
+    finally
+        _RETURN_CORE[] = false
+    end
+end
+
+const NATIVE_CORES = Dict{String,Function}(
+    "BA-L1" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L1"; T, backend)),
+    "BA-L1LS" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L1LS"; T, backend)),
+    "BA-L16" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L16"; T, backend)),
+    "BA-L16LS" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L16LS"; T, backend)),
+    "BA-L21" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L21"; T, backend)),
+    "BA-L21LS" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L21LS"; T, backend)),
+    "BA-L49" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L49"; T, backend)),
+    "BA-L49LS" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L49LS"; T, backend)),
+    "BA-L52" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L52"; T, backend)),
+    "BA-L52LS" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L52LS"; T, backend)),
+    "BA-L73" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L73"; T, backend)),
+    "BA-L73LS" => (; T = Float64, backend = nothing) -> _native_core(() -> ba_oracle_model("BA-L73LS"; T, backend)),
+    "HS67" => (; T = Float64, backend = nothing) -> _native_core(() -> hs67_model(; T, backend)),
+    "HS85" => (; T = Float64, backend = nothing) -> _native_core(() -> hs85_model(; T, backend)),
+    "HS88" => (; T = Float64, backend = nothing) -> _native_core(() -> hs88_model(; T, backend)),
+    "HS89" => (; T = Float64, backend = nothing) -> _native_core(() -> hs89_model(; T, backend)),
+    "HS90" => (; T = Float64, backend = nothing) -> _native_core(() -> hs90_model(; T, backend)),
+    "HS91" => (; T = Float64, backend = nothing) -> _native_core(() -> hs91_model(; T, backend)),
+    "HS92" => (; T = Float64, backend = nothing) -> _native_core(() -> hs92_model(; T, backend)),
+    "AKIVA" => (; T = Float64, backend = nothing) -> _native_core(() -> akiva_model(; T, backend)),
+    "HIELOW" => (; T = Float64, backend = nothing) -> _native_core(() -> hielow_model(; T, backend)),
+    "PARKCH" => (; T = Float64, backend = nothing) -> _native_core(() -> parkch_model(; T, backend)),
+    "STRATEC" => (; T = Float64, backend = nothing) -> _native_core(() -> stratec_model(; T, backend)),
+    "SARO" => (; T = Float64, backend = nothing) -> _native_core(() -> saro_model(; T, backend)),
+    "SAROMM" => (; T = Float64, backend = nothing) -> _native_core(() -> saromm_model(; T, backend)),
+    "JIMACK" => (; T = Float64, backend = nothing) -> _native_core(() -> jimack_model(; T, backend)),
+    "CAR2" => (; T = Float64, backend = nothing) -> _native_core(() -> car2_model(; T, backend)),
+    "ORBIT2" => (; T = Float64, backend = nothing) -> _native_core(() -> orbit2_model(; T, backend)),
+    "RAYBENDS" => (; T = Float64, backend = nothing) -> _native_core(() -> raybends_model(; T, backend)),
+    "BLEACHNG" => (; T = Float64, backend = nothing) -> _native_core(() -> bleachng_model(; T, backend)),
+    "HS68" => (; T = Float64, backend = nothing) -> _hs68_69_core(T, 1e-4, 1.0, 24.0; backend),
+    "HS69" => (; T = Float64, backend = nothing) -> _hs68_69_core(T, 0.1, 1000.0, 4.0; backend),
+    "VANDANIUMS" => (; T = Float64, backend = nothing) -> vandanium_core("VANDANIUMS"; T, backend),
+    "VANDANMSLS" => (; T = Float64, backend = nothing) -> vandanium_core("VANDANMSLS"; T, backend),
 )
 
 """

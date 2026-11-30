@@ -9,7 +9,6 @@ ExaModels = "1037b233-b668-4ce9-9b63-f9f681f55dd2"
 ExaModelsSIF = "7f0b2a4e-8c3d-4a9b-9e6f-5b2a1c9d8e01"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
-KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 LazyArtifacts = "4af54fe1-eca0-43a8-85a7-787d91b784e3"
 NLPModels = "a4795742-8479-5a88-8948-cc11e1c8c1a6"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
@@ -17,6 +16,7 @@ Preferences = "21216c6a-2e73-6563-6e65-726566657250"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 
 [weakdeps]
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
 ExaModelsCompiler = "3d1e9a26-5b74-4f0c-9a2b-7c8f4e11d3a7"
@@ -27,6 +27,7 @@ oneAPI = "8f75cd03-7ff8-4ecb-9b8f-daf728133b1b"
 ExaCUTEstAMDGPUExt = "AMDGPU"
 ExaCUTEstCUDAExt = "CUDA"
 ExaCUTEstExaModelsCompilerExt = "ExaModelsCompiler"
+ExaCUTEstKernelAbstractionsExt = "KernelAbstractions"
 ExaCUTEstMetalExt = "Metal"
 ExaCUTEstoneAPIExt = "oneAPI"
 
@@ -57,6 +58,7 @@ SpecialFunctions = "2"
 julia = "1.10"
 
 [extras]
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 CUTEst = "1b53aba6-35b6-5f92-a507-53c67d53f819"
 FileWatching = "7b1f6079-737a-58dc-b8bc-7a2ca5c1b5ee"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
@@ -66,4 +68,4 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["CUTEst", "FileWatching", "LinearAlgebra", "Preferences", "Random", "SparseArrays", "Test"]
+test = ["CUTEst", "KernelAbstractions", "FileWatching", "LinearAlgebra", "Preferences", "Random", "SparseArrays", "Test"]

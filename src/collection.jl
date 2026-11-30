@@ -14,16 +14,26 @@ CUTEst.jl: `"sifcollection"` (the CUTEst NLP test set, 1548 problems),
 first use.
 """
 function set_mastsif(set::String = "sifcollection")
-    root = if set == "sifcollection"
-        artifact"sifcollection"
-    elseif set == "maros-meszaros"
-        artifact"maros-meszaros"
-    elseif set == "netlib-lp"
-        artifact"netlib-lp"
-    else
+    set in ("sifcollection", "maros-meszaros", "netlib-lp") ||
         error("the set $set is not supported (sifcollection, maros-meszaros, netlib-lp)")
-    end
-    return ENV["MASTSIF"] = _sif_dir(root)
+    return ENV["MASTSIF"] = _sif_dir(_artifact_root(set))
+end
+
+const _LAZYARTIFACTS = Base.PkgId(Base.UUID("4af54fe1-eca0-43a8-85a7-787d91b784e3"), "LazyArtifacts")
+
+"""
+    _artifact_root(name) -> String
+
+The directory of artifact `name` from this package's Artifacts.toml, downloaded on first use.
+
+LazyArtifacts, and through it Pkg, is loaded here rather than with the package: a process
+that never locates a collection, such as a compiled library carrying the native models,
+then never loads Pkg, whose REPL extension `juliac --trim` cannot compile.
+"""
+function _artifact_root(name::String)
+    LA = Base.require(_LAZYARTIFACTS)
+    toml = joinpath(dirname(@__DIR__), "Artifacts.toml")
+    return Base.invokelatest(LA.ensure_artifact_installed, name, toml)
 end
 
 """

@@ -434,7 +434,7 @@ function saro_stage_hess(da::NTuple{11,T}, db::NTuple{11,T},
         end
         return s
     end
-    return ForwardDiff.hessian(f, collect(v))
+    return _fd_hessian(f, collect(v), Val(11))
 end
 
 # ---------------------------------------------------------------------------
@@ -731,7 +731,7 @@ function saro_oracle_model(name::AbstractString; T = Float64, backend = nothing)
         f! = f!, jac! = jac!, hess! = hess!,
         adapt = Val(true))
     c = ExaModels.constraint(c, vor)
-    return ExaModels.ExaModel(c)
+    return _finish_native(c)
 end
 
 """

@@ -7,7 +7,7 @@
 # constructor rename.
 module ExaCUTEst
 
-using Artifacts, LazyArtifacts
+using Artifacts
 using ExaModels
 using ExaModelsSIF
 using NLPModels
