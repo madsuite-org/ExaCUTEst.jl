@@ -1,6 +1,5 @@
-// JIMACK: nonlinear elasticity (stored energy over hexahedral elements). Port of ExaCUTEst's
-// `jimack_pointwise` / `jimack_element_value` (src/native/JIMACK.jl): literals and operation
-// order follow the Fortran, so a double evaluation reproduces its rounding.
+// JIMACK: nonlinear elasticity (stored energy over hexahedral elements). Literals and
+// operation order follow the Fortran, so a double evaluation reproduces its rounding.
 #pragma once
 
 #include "dual.hpp"

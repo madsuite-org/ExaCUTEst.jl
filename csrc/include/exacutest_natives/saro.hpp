@@ -1,7 +1,6 @@
 // SARO, SAROMM: a solar heating plant, integrated over a stage (two 12 h RK4 sample periods)
 // from 11 variables (states X1..X9, controls U1, U2) to 11 slots (end states F1..F9 and the
-// supplementary heat powers G1, G2). Port of ExaCUTEst's `saro_rhs`, `saro_rk4` and
-// `saro_stage_values` (src/native/SARO.jl), statement by statement.
+// supplementary heat powers G1, G2). Follows the Fortran statement by statement.
 #pragma once
 
 #include "dual.hpp"

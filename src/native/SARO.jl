@@ -1,114 +1,25 @@
-# SARO / SAROMM: a generic Julia port of their external Fortran.
+# SARO and SAROMM.
 #
-# WHAT THE FORTRAN COMPUTES. Both SIF files append the SAME Fortran (the two
-# appended blocks are byte-identical) and both declare the element types
-# FTYPE and GTYPE with the single value routine `SAROFN(RK, RIDX, SYSEQ,
-# X1..X9, U1, U2)`. `SAROFN` is a thin dispatcher: it packs its eleven
-# elemental variables into X(1:9) and U(1:2), calls
+# Both SIF files append the same Fortran, `SAROFN`: one stage of a solar-plant
+# model (six store-layer temperatures, three accumulated heat quantities, two
+# mixing-valve controls), integrated by two classical RK4 steps over 12 h
+# sample periods and driven by day-indexed weather and load data. One SIF
+# stage owns eleven element values, F(1..9) and G(1..2), all functions of the
+# same eleven variables and all produced by one call. Every constraint row is
+# one such element plus one or two linear terms; SAROMM adds purely linear
+# rows. The objective is linear in both problems.
 #
-#   SRFG(K, X, U, F, G)      K = RK
-#     KK = 2*(K-1) + 1;  DT = 12
-#     P(1) = U(1);  SRK4(KK,   DT, X,  P, FH, W);  G(1) = W(1)
-#     P(1) = U(2);  SRK4(KK+1, DT, FH, P, F,  W);  G(2) = W(1)
+# All rows go into one `VectorNonlinearOracle` whose stage values, Jacobians
+# and Hessians come from the native library (`exn_saro_stages`, csrc/). This
+# file decodes the SIF, reads the driving data out of the appended
+# `BLOCK DATA SARCOM`, and assembles rows and sparsity patterns.
 #
-#   SRK4(KK, DT, X, P, F, W) -- classical RK4 over one 12 h sample period,
-#     four calls to SREQ; W is returned from the FIRST call only, i.e. it is
-#     the algebraic output evaluated at the step's INPUT state.
-#
-#   SREQ(KK, X, P, DF, W) -- the DYMOLA-generated ODE right-hand side of the
-#     solar plant: six store-layer temperatures X(1:6), three accumulated heat
-#     quantities X(7:9), one control P(1) (mixing-valve position), driven by
-#     day-indexed weather/load data held in COMMON /SARDAT/. W(1) is the
-#     supplementary heat power.
-#
-# and returns F(RIDX) for FTYPE (SYSEQ = .TRUE.) or G(RIDX) for GTYPE. So one
-# SIF stage k owns eleven element values -- F(1..9) and G(1..2) -- all of them
-# functions of the same eleven variables X(1..9,k), U(1,k), U(2,k), and all of
-# them produced by ONE `SRFG` call. `saro_stage_values` below is that call.
-#
-# SHAPE: GENERIC JULIA FUNCTION + VectorNonlinearOracle (not folded, not an
-# expression). `SAROFN` depends on the variables, so folding is out. And the
-# chain is deep: `SRFG` runs RK4 twice, i.e. EIGHT `SREQ` evaluations of ~60
-# floating-point operations each, ~500 operations per element. An ExaModels
-# expression nests one type parameter per operation, which makes a chain this
-# long impractical to compile -- `src/native/BA.jl` records the same wall at
-# ~30 operations. So this must stay a plain type-generic Julia function, with
-# the derivatives coming from ForwardDiff over it. `SAROGN`, the
-# ADIFOR-generated gradient routine the SIF also lists, is NOT ported.
-#
-# THE REFERENCE HAS NO SECOND DERIVATIVES. The SIF's `INDIVIDUALS` block gives
-# `F` (value) and `A`/`G` (gradient, through `SAROGN`) but no `H` section, and
-# the classification string `LOR1-MN-...` ends in `1`: first derivatives only.
-# CUTEst therefore returns an identically ZERO Hessian for both problems --
-# measured, `hess_coord` is all zeros and `hprod` is the zero vector for random
-# multipliers at two points. This port's Hessian comes from AD and is the true
-# one, so it does NOT agree with the reference, and it should not: it is the
-# reference that is missing. What it can be checked against is a central
-# difference of CUTEst's own Jacobian, which uses only derivatives the SIF does
-# supply: the two agree to 6e-11 .. 4e-10, the accuracy a central difference can
-# deliver.
-#
-# ONE ORACLE FOR ALL ROWS. Each row is (one element) + (one or two linear
-# terms): F(i,k) is `FE(i,k) - X(i,k+1) = 0`, G(i,k) is `GE(i,k) - S(i,k) = 0`,
-# and SAROMM adds purely linear rows (`FPSM(k)`: PSM(k) - PSM(k+1) = 0, and
-# `GPSM(i,k)`: PSM(k) - S(i,k) >= 0). All of them go into a single
-# `VectorNonlinearOracle` in SIF group order, so our row i is exactly
-# `sif_constraint_names(...)[i]` and nothing has to be interleaved. The
-# objective is linear in both problems (SARO: X(7,KMAX); SAROMM: PSM(KMAX)) and
-# stays a normal ExaModels expression.
-#
-# THE PRECISION TRAP -- and it is load-bearing here. `SREQ` has no
-# `implicit none`, and the eleven per-day data scalars are never declared:
-#
-#       DOUBLE PRECISION TAS(KMAX), TRSHS(KMAX), PSHS(KMAX)
-#       ...
-#       TA = TAS(K)
-#       TRSH = TRSHS(K)
-#
-# Under Fortran's implicit typing a name starting with T, P, H or O is default
-# REAL, i.e. SINGLE precision, so TA, TRSH, PSH, H0..H3 and OP0..OP3 are each
-# rounded to Float32 on assignment even though the COMMON arrays they come from
-# are double. ADIFOR saw the same thing and emitted `DBLE(TRSH)` / `DBLE(PSH)`
-# throughout the generated derivative code, which confirms the reading. The
-# tables are therefore stored Float32-rounded (`SAROTables`), and ignoring this
-# moves the element value by ~3e-7 relative (measured at stages 1, 97, 200 and
-# 365) -- not a rounding artifact, a different function. With the rounding in
-# place, `cons` matches the Fortran to the last bit.
-#
-# DEAD BRANCH. `SREQ` tests `IF (EXTU)` where `EXTU` is a PARAMETER set to
-# `.TRUE.`, so V(13) = P(1) unconditionally and the `ELSE` arm (a logistic /
-# hyperbolic valve law in X(1)) is unreachable. Only the live arm is ported,
-# which is also what keeps the function branch-free on values.
-#
-# WHY `saro_rhs` IS `@noinline`. `saro_stage_values` calls it eight times, and
-# a stage's Hessian block needs it under twice-nested 11-partial duals, where
-# every scalar becomes 144 Float64s. Measured both ways:
-#
-#               hess compile   hess per stage   365 stages
-#   @inline        267.6 s         819 us        0.054 s
-#   @noinline       10.5 s         254 us        0.030 s
-#
-# Inlined, the eight copies make one ~72000-value function that LLVM spends
-# four and a half minutes optimizing -- and the result is SLOWER, because it
-# spills. With the call left standing, one copy is compiled. (The Jacobian, a
-# single sweep of 11-partial duals, compiles in 0.6 s and runs in 16 us per
-# stage.) `@noinline` is a code-size decision only: the function is still
-# allocation-free and still callable from a GPU kernel.
-#
-# A GV100 reaches the same conclusion from the other direction: in a kernel
-# carrying a single-partial level over an 11-partial level, forcing the eight
-# copies inline takes compilation from 7.0 s to 34.0 s and leaves 79000 bytes
-# of spill per thread against 86440. `src/native/SARO_gpu.jl` records the
-# measurement and the thread shapes it chose instead.
-#
-# LITERALS ARE KEPT AS WRITTEN. Constants such as 1161.11111111111,
-# 69666.6666666667, 0.000277777777777778 and 9.41985645933014e-06 are
-# truncated decimals of 10450/9, 627000/9, 1/3600 and 1/106158.9...; replacing
-# them with the exact rationals they approximate shifts results at the 1e-15
-# level. The Float64 literal is the reference, so `T(literal)` is what the port
-# uses (in BigFloat that widens the Float64 value, which is the Fortran's own
-# constant). Operation order inside each assignment is also kept, so Float64
-# evaluation reproduces the Fortran bit pattern rather than merely its value.
+# Two properties of the reference matter when comparing against it. `SREQ`
+# copies the driving data into implicitly typed scalars, which are single
+# precision, so the tables here are stored Float32-rounded; with that rounding
+# `cons` matches the Fortran to the last bit. And the SIF supplies no second
+# derivatives, so CUTEst's Hessian is identically zero; `test/native_verify.jl`
+# checks ours against a central difference of CUTEst's Jacobian instead.
 
 # ---------------------------------------------------------------------------
 # The per-day driving data (COMMON /SARDAT/, filled by BLOCK DATA SARCOM)
@@ -228,216 +139,6 @@ function saro_stage_data(tab::SAROTables, k::Int, ::Type{T}) where {T}
 end
 
 # ---------------------------------------------------------------------------
-# The port proper: SREQ -> SRK4 -> SRFG, as generic Julia functions
-
-_saro_wide(::Type{T}) where {T} = T
-_saro_wide(::Type{Float32}) = Float64
-_saro_wide(::Type{ForwardDiff.Dual{G,V,N}}) where {G,V,N} =
-    ForwardDiff.Dual{G,_saro_wide(V),N}
-
-"""
-    _saro_quot(a, b)
-
-`a / b`, except that a quotient of `ForwardDiff.Dual`s over Float32 is taken
-over Float64 and rounded back.
-
-This is the one division in [`saro_rhs`](@ref) whose denominator can be the
-regulariser `1.16111111111111e-27` alone: in the second sample period of every
-stage the collector terms are zero, so numerator and denominator are duals of
-zero value and zero partials plus that constant. ForwardDiff's quotient rule
-forms `value(a) / value(b)^2`; the square is 1.35e-54, normal in Float64 but
-zero in Float32, which turns the partials into `0/0`. Over Float64 they are 0.
-
-The VALUE is unchanged by the detour: Float64 carries more than twice
-Float32's precision plus two bits, so rounding the Float64 quotient of two
-Float32 numbers to Float32 gives the correctly rounded Float32 quotient. Every
-other type, Float64 and BigFloat included, takes `a / b` itself; the branch is
-on types and folds away at compile time, so their results and generated code
-are those of the plain division.
-"""
-@inline _saro_quot(a, b) = a / b
-@inline function _saro_quot(a::D, b::D) where {D<:ForwardDiff.Dual}
-    W = _saro_wide(D)
-    W === D && return a / b
-    return convert(D, convert(W, a) / convert(W, b))
-end
-
-"""
-    saro_rhs(d, X, p) -> (DF, w)
-
-`SREQ`: the right-hand side of the continuous-time solar-plant ODE, plus the
-algebraic supplementary heat power `W(1)`.
-
-`d` is the 11-tuple from [`saro_stage_data`](@ref), `X` the nine states and `p`
-the mixing-valve control. Generic in the element type, allocation-free, and
-branch-free on values (the `EXTU` branch is dead -- see the header). `d` may be
-in the working precision while `X` is a `ForwardDiff.Dual` over it; the
-literals follow `d`'s type, which is what keeps a Float32 model in Float32.
-
-Marked `@noinline` on purpose: it is called eight times per element and under
-twice-nested duals, so one compiled copy instead of eight is the difference
-between a 10 s and a multi-minute Hessian compile. See the header.
-"""
-@noinline function saro_rhs(d::NTuple{11,S}, X::NTuple{9,T}, p::T) where {S,T}
-    ta, trsh, psh, h0, h1, h2, h3, op0, op1, op2, op3 = d
-    # X(7:9) are pure accumulators: they appear in DF(7:9) nowhere, only in the
-    # RK4 update, so the right-hand side reads X(1:6) only.
-    x1, x2, x3, x4, x5, x6 = X[1], X[2], X[3], X[4], X[5], X[6]
-
-    v12 = S(0.001) * psh
-    v13 = p                                           # EXTU = .TRUE.
-    v6 = S(1000.0) * v13 * v12 /
-         (S(69666.6666666667) - S(1161.11111111111) * trsh)
-    v11 = S(1.16111111111111) * (x1 - trsh) * v6
-    v10 = v12 - v11
-    df7 = S(0.001) * v10
-
-    v19 = op0 + (op1 + (op2 + op3 * x6) * x6) * x6
-    v14 = S(740.0) * v19
-    v16 = S(0.000277777777777778) * v14
-    v43 = S(3600.0) * v16                             # == V61 == V78 == V95 == V112 == V129
-    v18 = h0 + (h1 + (h2 + h3 * x6) * x6) * x6
-    v46 = x6 + _saro_quot(v18, S(1.16111111111111e-27) + S(1161.11111111111) * v19)
-    v8 = S(0.000277777777777778) * v6
-    v48 = S(3600.0) * v8                              # == V65 == V82 == V99 == V116 == V133
-
-    c = S(1161.11111111111)
-    v166 = S(47.5428571428572) * (x1 - x2)
-    v157 = S(10.1587301587302) * (x1 - ta)
-    v40 = -(v166 + v157)
-    v138 = S(3.76619850066144) * (x1 - ta)
-    df1 = S(9.41985645933014e-06) *
-          (c * v43 * (v46 - x1) + c * v48 * (x2 - x1) + v40 - v138)
-
-    v170 = S(39.6190476190476) * (x2 - x3)
-    v58 = v166 - v170
-    v142 = S(4.0) + S(0.5) * ta
-    v141 = S(5.64929775099216) * (x2 - v142)
-    df2 = S(6.27990430622009e-06) *
-          (c * v43 * (x1 - x2) + c * v48 * (x3 - x2) + v58 - v141)
-
-    v175 = S(39.6190476190476) * (x3 - x4)
-    v75 = v170 - v175
-    v145 = S(5.64929775099216) * x3 - S(45.1943820079373)
-    df3 = S(6.27990430622009e-06) *
-          (c * v43 * (x2 - x3) + c * v48 * (x4 - x3) + v75 - v145)
-
-    v180 = S(47.5428571428572) * (x4 - x5)
-    v92 = v175 - v180
-    v148 = S(5.64929775099216) * x4 - S(45.1943820079373)
-    df4 = S(6.27990430622009e-06) *
-          (c * v43 * (x3 - x4) + c * v48 * (x5 - x4) + v92 - v148)
-
-    v185 = S(79.2380952380953) * (x5 - x6)
-    v109 = v180 - v185
-    v151 = S(3.76619850066144) * x5 - S(30.1295880052915)
-    df5 = S(9.41985645933014e-06) *
-          (c * v43 * (x4 - x5) + c * v48 * (x6 - x5) + v109 - v151)
-
-    v161 = S(73.1428571428572) * x6 - S(585.142857142857)
-    v126 = v185 - v161
-    v154 = S(1.88309925033072) * x6 - S(15.0647940026458)
-    df6 = S(1.88397129186603e-05) *
-          (c * v43 * (x5 - x6) + c * v48 * (trsh - x6) + v126 - v154)
-
-    v196 = S(4180.0) * (x1 - trsh) * v8
-    df8 = S(0.001) * v196
-    v197 = S(4180.0) * (v46 - x6) * v16
-    df9 = S(0.001) * v197
-
-    return (df1, df2, df3, df4, df5, df6, df7, df8, df9), v10
-end
-
-"""
-    saro_rk4(d, X, p) -> (F, w)
-
-`SRK4`: one classical RK4 step of length `DT = 12` over [`saro_rhs`](@ref).
-
-`w` is the algebraic output of the FIRST stage evaluation, i.e. at `X` itself
--- the Fortran passes `W` to the first `SREQ` call and a scratch `W1` to the
-other three, so the later values are discarded. `DT/6`, `DT/3`, `DT/2` and
-`DT` are 2, 4, 6 and 12 exactly, so no rounding is introduced by the weights.
-"""
-@inline function saro_rk4(d::NTuple{11,S}, X::NTuple{9,T}, p::T) where {S,T}
-    dt = S(12.0)
-    w6, w3, hh = dt / S(6.0), dt / S(3.0), dt / S(2.0)
-
-    k1, w = saro_rhs(d, X, p)
-    f1 = ntuple(i -> X[i] + w6 * k1[i], Val(9))
-    y2 = ntuple(i -> X[i] + hh * k1[i], Val(9))
-
-    k2, _ = saro_rhs(d, y2, p)
-    f2 = ntuple(i -> f1[i] + w3 * k2[i], Val(9))
-    y3 = ntuple(i -> X[i] + hh * k2[i], Val(9))
-
-    k3, _ = saro_rhs(d, y3, p)
-    f3 = ntuple(i -> f2[i] + w3 * k3[i], Val(9))
-    y4 = ntuple(i -> X[i] + dt * k3[i], Val(9))
-
-    k4, _ = saro_rhs(d, y4, p)
-    f4 = ntuple(i -> f3[i] + w6 * k4[i], Val(9))
-    return f4, w
-end
-
-"""
-    saro_stage_values(da, db, v) -> NTuple{11}
-
-`SRFG`: every element value SIF stage `k` owns, from the stage's eleven
-variables `v = (X1..X9, U1, U2)`.
-
-Slots 1..9 are `F(1..9)` -- the state at the end of the stage, two 12 h RK4
-sample periods on from `X` -- and slots 10, 11 are `G(1)`, `G(2)`, the
-supplementary heat power at the start of each sample period. `da`/`db` come
-from [`saro_stage_data`](@ref).
-
-This is the whole of `SAROFN`: it returns the value for every `(RK, RIDX,
-SYSEQ)` the SIF asks about, at the cost of ONE evaluation instead of eleven.
-"""
-@inline function saro_stage_values(da::NTuple{11,S}, db::NTuple{11,S},
-                                   v::NTuple{11,T}) where {S,T}
-    X = (v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9])
-    u1, u2 = v[10], v[11]
-    fh, g1 = saro_rk4(da, X, u1)
-    f, g2 = saro_rk4(db, fh, u2)
-    return (f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], g1, g2)
-end
-
-# ---------------------------------------------------------------------------
-# Derivatives, by AD over the one function above
-
-"The 11x11 Jacobian of [`saro_stage_values`](@ref), one forward sweep."
-@inline function saro_stage_jac(da::NTuple{11,T}, db::NTuple{11,T},
-                                v::NTuple{11,T}) where {T}
-    D = ForwardDiff.Dual{:SARO,T,11}
-    vd = ntuple(i -> D(v[i],
-                       ForwardDiff.Partials(ntuple(j -> ifelse(i == j, one(T), zero(T)),
-                                                   Val(11)))),
-                Val(11))
-    out = saro_stage_values(da, db, vd)
-    return ntuple(s -> ForwardDiff.partials(out[s]), Val(11))
-end
-
-"""
-    saro_stage_hess(da, db, v, w) -> Matrix
-
-The 11x11 Hessian of `sum_s w[s] * saro_stage_values(...)[s]`, i.e. a stage's
-block of the Lagrangian Hessian with `w[s]` the multiplier of the row that
-holds slot `s`.
-"""
-function saro_stage_hess(da::NTuple{11,T}, db::NTuple{11,T},
-                         v::NTuple{11,T}, w::NTuple{11,T}) where {T}
-    f = function (z)
-        out = saro_stage_values(da, db, ntuple(i -> z[i], Val(11)))
-        s = w[1] * out[1]
-        for i in 2:11
-            s += w[i] * out[i]
-        end
-        return s
-    end
-    return _fd_hessian(f, collect(v), Val(11))
-end
-
-# ---------------------------------------------------------------------------
 # Assembly: reading the SIF structure and wiring the oracle
 
 "The eleven elemental variables of FTYPE/GTYPE, in SIF declaration order."
@@ -464,7 +165,7 @@ Group the deferred FTYPE/GTYPE elements of a `sif_decode(...; external =
 
 Every such element must have weight 1 in its row and `RIDX` in 1..9 (FTYPE) or
 1..2 (GTYPE); elements sharing an `RK` must agree on their variable map, which
-is what makes one `SRFG` call serve the whole stage. Anything else means the
+is what makes one stage evaluation serve all its rows. Anything else means the
 SIF structure changed and is an error rather than a silent approximation.
 """
 function saro_stages(P)
@@ -526,45 +227,15 @@ end
 """
     saro_oracle_model(name; T = Float64, backend = nothing) -> ExaModel
 
-Build SARO or SAROMM as an ExaModel whose constraints are the generic Julia
-port of `SAROFN` rather than compiled Fortran.
+Build SARO or SAROMM with its constraints evaluated by the native library.
 
-All rows go into one `VectorNonlinearOracle` in SIF group order (so row `i` is
-`sif_constraint_names(name)[i]`); each row's linear terms are added inside the
-oracle, and the linear objective is a normal ExaModels expression. Derivatives
-come from ForwardDiff over [`saro_stage_values`](@ref) -- the SIF's
-ADIFOR-generated `SAROGN` is not used.
-
-Needs no Fortran toolchain and no `sifdecoder`: the structure comes from
-`sif_decode(...; external = :defer)` and the driving data from the
-`BLOCK DATA SARCOM` appended to the same file.
-
-For a model that takes a `backend` see [`saro_kernel_model`](@ref), which
-drives the same [`saro_stage_values`](@ref) from KernelAbstractions kernels and
-declares the same Jacobian and Hessian patterns; its `cons`, `jac` and `hess`
-are bit-identical to this builder's in Float64 and in BigFloat.
-
-`T != Float64` builds and evaluates every callback. In Float32 all of them
-are finite: the second RK4 call zeroes the collector terms, so `saro_rhs`
-divides by the regulariser `1.16111111111111e-27` alone in every stage, and
-that one quotient is differentiated over Float64 because ForwardDiff's quotient
-rule squares the denominator, which underflows to zero in Float32 -- see
-`_saro_quot`. Float64 and BigFloat take the plain division.
-
-Against a 256-bit BigFloat evaluation at `x0` and at a perturbed point, the
-Float32 model's normwise relative error is ~1e-6 in `cons`, 2e-7 .. 4e-7 in
-`jac`, and 8e-7 .. 1.2e-4 in `hess` and `hprod`; Float64's is 1e-16 .. 4e-13
-on the same callbacks. The larger second-derivative errors are at the
-perturbed point and track the conditioning there, which raises Float64's error
-by a similar factor.
-
-[`saro_stage_values`](@ref) itself is generic and evaluates in Float32 and
-BigFloat whenever the data and the values share a type.
+All rows go into one `VectorNonlinearOracle` in SIF group order, so row `i` is
+`sif_constraint_names(name)[i]`; each row's linear terms are added inside the
+oracle, and the linear objective is an ordinary ExaModels expression. The
+oracle adapts (`adapt = Val(true)`), so on a device backend its callbacks run
+on host copies of `x` and `y`. `T` must be `Float64`.
 """
 function saro_oracle_model(name::AbstractString; T = Float64, backend = nothing)
-    # The stages evaluate in the native library on the host; the oracle adapts
-    # (adapt = Val(true)), so a model on a device backend hands its callbacks host
-    # copies of x and y.
     T === Float64 || error("$name: the native library evaluates in Float64")
 
     path = sif_problem_path(name)

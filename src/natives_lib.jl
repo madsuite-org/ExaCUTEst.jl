@@ -1,16 +1,18 @@
 # natives_lib.jl — the compiled library of the native models' external Fortran (csrc/).
 #
 # The host library comes from the lazy artifact `exacutest_natives`, released by the Natives
-# workflow and pinned in Artifacts.toml, or from a locally built one named by the preference
-# `natives_path` (a development build of csrc/). The CUDA library, which also carries the
+# workflow and pinned in Artifacts.toml, or from a locally built one named by the environment
+# variable EXACUTEST_NATIVES_PATH or the preference `natives_path` (a development build of csrc/). The CUDA library, which also carries the
 # host functions, is `exacutest_natives_cuda`, or the preference `natives_cuda_path`; device
 # models use it through the CUDA extension.
 
 const _NATIVES_HANDLES = Dict{Symbol,Ptr{Cvoid}}()
 
 function _natives_libpath(kind::Symbol)
-    pref, art = kind === :cuda ? ("natives_cuda_path", "exacutest_natives_cuda") :
-                                 ("natives_path", "exacutest_natives")
+    env, pref, art = kind === :cuda ?
+        ("EXACUTEST_NATIVES_CUDA_PATH", "natives_cuda_path", "exacutest_natives_cuda") :
+        ("EXACUTEST_NATIVES_PATH", "natives_path", "exacutest_natives")
+    haskey(ENV, env) && return ENV[env]
     p = @load_preference(pref, nothing)
     p === nothing || return String(p)
     return joinpath(_artifact_root(art), "exacutest_natives", "lib", "libexacutest_natives.so")

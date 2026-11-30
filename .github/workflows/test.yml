@@ -29,6 +29,13 @@ jobs:
       # the system gfortran.
       - name: Install gfortran
         run: command -v gfortran || (sudo apt-get update && sudo apt-get install -y gfortran)
+      # The native models call the library built from csrc/. The tests use a
+      # build of this commit's csrc/ rather than the released artifact.
+      - name: Build the native library
+        run: |
+          cmake -S csrc -B csrc-build -DCMAKE_BUILD_TYPE=Release -DEXN_GPU=OFF
+          cmake --build csrc-build -j 4
+          echo "EXACUTEST_NATIVES_PATH=$PWD/csrc-build/libexacutest_natives.so" >> "$GITHUB_ENV"
       - uses: julia-actions/setup-julia@v2
         with:
           version: ${{ matrix.version }}

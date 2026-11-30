@@ -1,5 +1,5 @@
 // The hierarchical (nested) logit log-likelihood of AKIVA, HIELOW, PARKCH and STRATEC
-// (SUBROUTINE HIELOW). Port of ExaCUTEst's `hielow_loglik!` (src/native/LOGIT.jl), one
+// (SUBROUTINE HIELOW), one
 // observation at a time: elemental utilities linear in the coefficients, inclusive values
 // max-shifted over the available children, and one conditional log-probability per level
 // from the chosen leaf up.
@@ -13,7 +13,7 @@ namespace exn {
 constexpr int HL_MAXC = 16;   // coefficients (AKIVA 2, HIELOW 3, STRATEC 10, PARKCH 15)
 constexpr int HL_MAXN = 32;   // tree nodes
 
-// The model's data, as ExaCUTEst's HieLoWData holds it. Node and coefficient indices are
+// The model's data, as the Julia side decodes it. Node and coefficient indices are
 // 1-based; matrices are column-major (Julia's layout): utcoef[nd + nnoeud*(i-1)],
 // caract[obs + nobs*(j-1)], disp[obs + nobs*(nd-1)].
 struct HLData {

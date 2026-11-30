@@ -1,6 +1,5 @@
 // BA-L*: bundle-adjustment reprojection, the external Fortran of the BA-L* SIF files.
-// Port of ExaCUTEst's `ba_residual` (src/native/BA.jl), operation for operation, so the
-// two agree to rounding. One observation has 12 elemental variables, in SIF order:
+// One observation has 12 elemental variables, in SIF order:
 // RX RY RZ (rotation), X Y Z (point), TX TY TZ (translation), KA KB (distortion), F.
 #pragma once
 

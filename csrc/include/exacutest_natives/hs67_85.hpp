@@ -1,6 +1,5 @@
 // HS67 and HS85: external routines that compute a vector of element values ("slots")
-// from 3 (HS67) or 5 (HS85) variables; the SIF groups combine the slots linearly. Ports of
-// ExaCUTEst's `hs67_elements` and `hs85_elements` (src/native/HS67_85.jl).
+// from 3 (HS67) or 5 (HS85) variables; the SIF groups combine the slots linearly.
 #pragma once
 
 #include "dual.hpp"

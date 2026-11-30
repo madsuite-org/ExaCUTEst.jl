@@ -15,7 +15,6 @@ using PrecompileTools: @compile_workload
 using Preferences: @load_preference, @set_preferences!
 import JSON
 import SpecialFunctions
-import ForwardDiff
 import Libdl
 
 # Problems whose element/group functions are external Fortran: the decoder
@@ -76,7 +75,6 @@ export ExaCUTEstModel,
     is_truly_unconstrained,
     external_fortran_problems,
     native_problems,
-    ba_residual,
     ba_oracle_model,
     sif_variable_names,
     sif_constraint_names,

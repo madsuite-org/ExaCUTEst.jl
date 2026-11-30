@@ -1,5 +1,5 @@
-// RAYBENDS and BLEACHNG. Ports of ExaCUTEst's `raybends_time` and `bleachng_conc`
-// (src/native/RAYBENDS.jl).
+// RAYBENDS and BLEACHNG: the ray travel time and the bleaching concentration of their
+// external Fortran.
 #pragma once
 
 #include "dual.hpp"

@@ -1,99 +1,16 @@
-# Bundle adjustment: a generic Julia port of the BA-L* external Fortran.
+# BA-L*: bundle adjustment problems whose element function is external Fortran.
 #
-# Written as a plain, type-generic Julia function -- NOT as an ExaModels
-# expression. That matters for three reasons:
-#   * it compiles like ordinary Julia code. Building the same computation as a
-#     symbolic expression inside a SIF element did not finish compiling in an
-#     hour on a 57-variable problem, because ExaModels nests a type parameter
-#     per operation and this chain is ~30 deep;
-#   * being generic in T, it evaluates on Float64 for verification, on Dual
-#     numbers for AD derivatives, and on BigFloat for a precision check, with
-#     no separate code paths;
-#   * it contains no allocation, no branching on values and no indexing, so it
-#     is callable from a GPU kernel, with scalar indexing disabled.
-#
-# The Fortran's hand-coded G(12) and H(78) derivative arrays are NOT ported;
-# derivatives come from AD over this one function, so the port cannot inherit
-# an error in them.
-#
-# THE ROTATION DISCREPANCY. The Fortran's second camera coordinate reads
-#     cy = x2*ct + (ez*x1 - ex*x3)*st + ex*p
-# where Rodrigues requires `ey*p` in the last term; the first and third
-# coordinates match the formula exactly, and ex/ey/ez are each assigned once
-# and never reassigned. Measured on BA-L1 at x0, the as-written form
-# reproduces CUTEst's cons(x0) to all 16 digits (-9.020226512912586,
-# 11.194619796465815) and the textbook form does not (-9.02022648716553,
-# 11.263958473662967). So the shipped problems do not compute the Snavely
-# error their own header documents. Both forms are available; `rodrigues`
-# selects, defaulting to the Fortran so a port verifies against the reference.
-
-"""
-    ba_residual(rx, ry, rz, px, py, pz, tx, ty, tz, k1, k2, fl, yres;
-                rodrigues = false)
-
-The projected pixel coordinate of one bundle-adjustment observation: Rodrigues
-rotation of the point, translation, perspective division, radial distortion
-`1 + k1 r^2 + k2 r^4`, focal scaling. `yres` selects the component -- 0 for x,
-1 for y -- and is a blend coefficient rather than a branch, so the function
-stays straight-line code.
-
-The observed coordinate is NOT subtracted here: in the SIF it is the row's
-group constant.
-
-Generic in the element type, allocation-free, branch-free on values.
-"""
-@inline function ba_residual(rx::T, ry::T, rz::T, px::T, py::T, pz::T,
-                             tx::T, ty::T, tz::T, k1::T, k2::T, fl::T,
-                             yres::T; rodrigues::Bool = false) where {T}
-    tt = rx * rx + ry * ry + rz * rz
-    t = sqrt(tt)
-    ct, st = cos(t), sin(t)
-    it = inv(t)
-    ex, ey, ez = rx * it, ry * it, rz * it
-    pp = (ex * px + ey * py + ez * pz) * (one(T) - ct)
-
-    cx = px * ct + (ey * pz - ez * py) * st + ex * pp
-    cy = py * ct + (ez * px - ex * pz) * st + (rodrigues ? ey : ex) * pp
-    cz = pz * ct + (ex * py - ey * px) * st + ez * pp
-
-    cx += tx
-    cy += ty
-    cz += tz
-
-    icz = inv(cz)
-    dx = -cx * icz
-    dy = -cy * icz
-    cc = dx * dx + dy * dy
-    d = one(T) + k1 * cc + k2 * cc * cc
-    return fl * d * (dx + yres * (dy - dx))
-end
-
-"Twelve elemental variables as a tuple, in the SIF's declaration order."
-@inline ba_residual(v::NTuple{12,T}, yres::T; rodrigues::Bool = false) where {T} =
-    ba_residual(v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9],
-                v[10], v[11], v[12], yres; rodrigues)
-
-# ---------------------------------------------------------------------------
-# Interfacing the generic function to ExaModels as an external oracle.
-#
-# Everything below is assembly: the mathematics lives entirely in
-# ba_residual, and every derivative comes from AD over it, so the Fortran's
-# hand-coded G(12)/H(78) arrays are never ported. Each observation touches
-# exactly 12 variables, which makes the sparsity exact and local: 12 Jacobian
-# entries per row, and a 78-entry lower triangle per observation in the
-# Hessian.
+# The observations are read out of the decoded SIF and every callback calls the
+# `exn_ba_*` entry points of the native library (csrc/). The library reproduces
+# the Fortran as written, including its second camera coordinate, which uses
+# `ex` where the Rodrigues formula has `ey`; `rodrigues = true` selects the
+# textbook formula instead. test/native_verify.jl compares the models against
+# the compiled Fortran.
 
 "The twelve elemental variables, in the SIF's declaration order."
 const BA_EVARS = (:RX, :RY, :RZ, :X, :Y, :Z, :TX, :TY, :TZ, :KA, :KB, :F)
 
 "One observation: where its 12 variables live, which component, and its row."
-# Parametric in the model's element type: with these three fields fixed at
-# Float64, `ba_row` returns a Float64 whatever `x` is, and the objective's
-# accumulator promotes after its first term -- so a `T = Float32` model sums
-# in Float64 and rounds once at the end. The result is numerically no worse
-# (measured better than Float64's own error against a BigFloat sum), but it is
-# a type instability in the hot loop and the arithmetic is not the precision
-# the model was asked for.
 struct BAObs{T}
     idx::NTuple{12,Int}
     yres::T
@@ -126,35 +43,11 @@ function ba_observations(P, ::Type{T} = Float64) where {T}
     return obs, rows, isobj
 end
 
-
-@inline _ba_gather(x, o::BAObs) = ntuple(k -> x[o.idx[k]], Val(12))
-
-"Row value: the port's projection, weighted, with the observation folded in."
-@inline function ba_row(x, o::BAObs; rodrigues::Bool = false)
-    return o.w * ba_residual(_ba_gather(x, o), oftype(first(x), o.yres); rodrigues) - o.b
-end
-
-"Row gradient with respect to its 12 variables, by AD over ba_residual."
-function ba_row_grad(x, o::BAObs; rodrigues::Bool = false)
-    v = collect(_ba_gather(x, o))
-    g = _fd_gradient(
-        z -> ba_residual(NTuple{12,eltype(z)}(z), convert(eltype(z), o.yres); rodrigues), v, Val(12))
-    return o.w .* g
-end
-
-"Row Hessian (12x12) with respect to its 12 variables, by AD over ba_residual."
-function ba_row_hess(x, o::BAObs; rodrigues::Bool = false)
-    v = collect(_ba_gather(x, o))
-    H = _fd_hessian(
-        z -> ba_residual(NTuple{12,eltype(z)}(z), convert(eltype(z), o.yres); rodrigues), v, Val(12))
-    return o.w .* H
-end
-
 """
-    ba_oracle_model(name; T = Float64, rodrigues = false) -> ExaModel
+    ba_oracle_model(name; T = Float64, backend = nothing, rodrigues = false) -> ExaModel
 
-Build a BA-L* problem as an ExaModel whose callbacks are the generic Julia
-port rather than compiled Fortran.
+Build a BA-L* problem as an ExaModel whose callbacks call the native library
+rather than compiled Fortran. `T` must be `Float64`.
 
 The constrained variants (`BA-L1`, `BA-L16`, ...) have no objective and one
 equality row per observation, so they become a `VectorNonlinearOracle`. The
@@ -162,7 +55,7 @@ equality row per observation, so they become a `VectorNonlinearOracle`. The
 so they become a `ScalarNonlinearOracle`.
 
 Needs no Fortran toolchain and no `sifdecoder`: the data comes from
-`sif_decode(...; external = :defer)` and the functions from `ba_residual`.
+`sif_decode(...; external = :defer)` and the functions from the native library.
 That also makes `BA-L52` cheap to construct, where CUTEst spends ~1035 s
 compiling it.
 """

@@ -93,11 +93,13 @@ Three differences matter when porting code:
 
 34 problems append hand-written Fortran routines to their SIF files, which a
 SIF decoder cannot translate (`external_fortran_problems()`). Each has a native
-Julia implementation in `src/native/`. Where the routine depends on the
-variables, it is a generic Julia function attached to the model as an ExaModels
-oracle, with derivatives from automatic differentiation; where it depends only
-on parameters, it is evaluated at build time and folded into an ordinary model.
-All 34 run on a GPU.
+implementation. Where the routine depends only on parameters, it is evaluated
+at build time and folded into an ordinary model. Where it depends on the
+variables, it is translated to C++ in `csrc/`, with derivatives from
+forward-mode automatic differentiation, and attached to the model as an
+ExaModels oracle. The compiled library is downloaded as a Julia artifact; it
+runs on the CPU and, through PTX, on NVIDIA GPUs. These models evaluate in
+`Float64` only.
 
 ## Problem collections
 
@@ -164,7 +166,6 @@ wrong value, and fails at any size.
 
 - `test/native_verify.jl` compares the 34 native implementations against the
   Fortran.
-- `test/*_gpu_verify.jl` compare each family's GPU kernels against the CPU.
 - `test/collection/` runs the full comparison over the collection; its
   [README](test/collection/README.md) describes how to run it and how each
   verdict is decided.
@@ -203,8 +204,7 @@ used as the reference, so running the tests needs `gfortran`.
 6. S. Shin, M. Anitescu, F. Pacaud, *Accelerating optimal power flow with GPUs: SIMD abstraction of nonlinear programs and condensed-space interior-point methods*, Electric Power Systems Research 236, 110651, 2024. [doi:10.1016/j.epsr.2024.110651](https://doi.org/10.1016/j.epsr.2024.110651)
 7. A. Montoison, D. Orban, A. Soares Siqueira, and contributors, *CUTEst.jl: Julia's CUTEst interface*. [doi:10.5281/zenodo.1188851](https://doi.org/10.5281/zenodo.1188851)
 8. D. Orban, A. Soares Siqueira, and contributors, *NLPModels.jl: Data Structures for Optimization Models*. [doi:10.5281/zenodo.2558627](https://doi.org/10.5281/zenodo.2558627)
-9. J. Revels, M. Lubin, T. Papamarkou, *Forward-Mode Automatic Differentiation in Julia*, 2016. [arXiv:1607.07892](https://arxiv.org/abs/1607.07892)
-10. V. Churavy, *KernelAbstractions.jl*. [doi:10.5281/zenodo.4021259](https://doi.org/10.5281/zenodo.4021259)
+9. V. Churavy, *KernelAbstractions.jl*. [doi:10.5281/zenodo.4021259](https://doi.org/10.5281/zenodo.4021259)
 
 ## Acknowledgements
 
@@ -213,8 +213,7 @@ LANCELOT [2, 3], maintained by the CUTEst developers; the collections are
 downloaded from their releases. CUTEst.jl [7] defines the API this package
 follows and, through SIFDecode and the compiled Fortran, is the reference every
 model is validated against. Models are ExaModels [5, 6] and implement the
-NLPModels.jl [8] interface. The native implementations differentiate with
-ForwardDiff.jl [9] and run on GPUs through KernelAbstractions.jl [10].
+NLPModels.jl [8] interface. ExaModels runs on GPUs through KernelAbstractions.jl [9].
 [S2MPJ](https://github.com/GrattonToint/S2MPJ) [4] translates the same
 collection into native Matlab, Python and Julia.
 

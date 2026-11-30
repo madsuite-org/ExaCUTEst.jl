@@ -1,6 +1,6 @@
 // CAR2 and ORBIT2: the external COLLOC, the defect of one equation of dX/dT = sys(X, U, T, Q)
-// at the midpoint of an interval (Hermite-Simpson). Port of ExaCUTEst's `colloc`, `CarODE`
-// and `OrbitODE` (src/native/COLLOC.jl), in the Fortran's association order.
+// at the midpoint of an interval (Hermite-Simpson). Evaluated in the Fortran's
+// association order.
 #pragma once
 
 #include "dual.hpp"
@@ -21,7 +21,7 @@ struct CarSys {
 };
 
 // ORBIT2: inverse-square gravity and thrust u, propellant burning linearly; constants
-// (hm, hv, hg, hf, p32) as ExaCUTEst's orbit2_ode computes them.
+// (hm, hv, hg, hf, p32) as the Fortran computes them.
 struct OrbitSys {
     static constexpr int NX = 6, NU = 3;
     double hm, hv, hg, hf, p32;

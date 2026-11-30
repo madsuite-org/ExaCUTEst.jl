@@ -33,7 +33,7 @@ int exn_blockhv(int64_t ne, int64_t k, const int32_t *idx, const double *vals, c
 int exn_blockhv_d(int64_t ne, int64_t k, const int32_t *idx, const double *vals, const double *v, double *hv);
 
 /* ── BA-L*: one row (or least-squares term) per observation, K = 12 ──────────────────
- * r_e = ba_residual(x[idx[:, e]], yres[e]); row e is w[e] * r_e - b[e]. */
+ * r_e is the reprojection residual of observation e at x[idx[:, e]] (ba.hpp); row e is w[e] * r_e - b[e]. */
 
 /* constraints: c[e] = w r - b */
 int exn_ba_cons(int64_t nobs, const int32_t *idx, const double *yres, const double *w,
@@ -136,7 +136,7 @@ int exn_saro_stages_d(int64_t ns, const int32_t *idx, const double *da, const do
                       double *vals, double *jac, const double *w, double *hessw);
 
 /* ── AKIVA, HIELOW, PARKCH, STRATEC: w * L(beta) with beta = x[idx], the hierarchical logit
- * log-likelihood summed over observations. The data are ExaCUTEst's HieLoWData: arbre, theta,
+ * log-likelihood summed over observations. The data: arbre, theta,
  * utleng (nnoeud), utcoef, utcara (nnoeud x nmaxut), chosen (nobs), caract (nobs x ncarac),
  * disp (nobs x nnoeud, 0/1), 1-based indices, column-major. ncoef <= 16, nnoeud <= 32.
  * The Hessian is one dense lower-triangle block over the coefficients, ncoef(ncoef+1)/2. */

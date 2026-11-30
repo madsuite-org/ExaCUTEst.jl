@@ -1,5 +1,5 @@
 // HS88-HS92: the EVAL88..EVAL92 external element (Hock & Schittkowski 88-92, a heat
-// conduction problem). Port of ExaCUTEst's `hs88_eval` (src/native/HS88_92.jl).
+// conduction problem).
 //     EVAL = t0 + sum_j s_j rho_j + sum_{i,j} r_ij rho_i rho_j,
 //     rho_j = -(exp(-mu_j^2 p_1) + sum_{i=2}^{N} alpha_i exp(-mu_j^2 p_i) + alpha_end/2) / mu_j^2,
 // with p_i = sum_{k>=i} x_k^2 and alpha alternating from -2. N is 2..6 (HS88..HS92).
