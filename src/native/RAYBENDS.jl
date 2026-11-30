@@ -633,51 +633,39 @@ reconstructs the Hessian with one `hvp!` per variable, 2050 passes over all
 an explicit `hess!` and has no such cost.
 """
 function raybends_model(; T = Float64, backend = nothing, single::Bool = true)
-    _rb_backend_check("raybends_model", backend)
+    T === Float64 || error("RAYBENDS: the native library evaluates in Float64")
     P, els = _raybends_decode()
-    tab = raybends_table(T; single)
     n = length(P.varnames)
-    hr, hc = _rb_hess_pattern((e.idx for e in els), 8)
-
-    f = function (xv)
-        E = eltype(xv)
-        s = zero(E)
-        for e in els
-            s += E(e.w) * raybends_time(ntuple(a -> xv[e.idx[a]], Val(8)), tab)
+    ne = length(els)
+    A(v) = ExaModels.convert_array(v, backend)
+    idx = A(Int32[e.idx[a] for a in 1:8, e in els])
+    w = A(Float64[e.w for e in els])
+    sg = Cint(single)
+    hbuf = A(zeros(T, 36 * ne))
+    hr = Vector{Int}(undef, 36 * length(els))
+    hc = Vector{Int}(undef, 36 * length(els))
+    let p = 0
+        for e in els, a in 1:8, b in 1:a
+            p += 1
+            I, J = e.idx[a], e.idx[b]
+            hr[p], hc[p] = max(I, J), min(I, J)
         end
-        return s
     end
-    grad! = function (g, xv)
-        E = eltype(g)
-        fill!(g, zero(E))
-        for e in els
-            gr = raybends_grad(ntuple(a -> E(xv[e.idx[a]]), Val(8)), tab)
-            w = E(e.w)
-            for a in 1:8
-                g[e.idx[a]] += w * gr[a]
-            end
-        end
-        return g
-    end
-    hvp! = function (Hv, xv, v)
-        E = eltype(Hv)
-        fill!(Hv, zero(E))
-        for e in els
-            hd = raybends_hvp(ntuple(a -> E(xv[e.idx[a]]), Val(8)),
-                              ntuple(a -> E(v[e.idx[a]]), Val(8)), tab)
-            w = E(e.w)
-            for a in 1:8
-                Hv[e.idx[a]] += w * hd[a]
-            end
-        end
-        return Hv
-    end
-
-    c = ExaModels.ExaCore(T)
+    rb(name, xv, out::Ptr{Float64}) = ccall(_natfn(name, xv), Cint,
+        (Int64, Ptr{Int32}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}),
+        ne, _natptr(idx), _natptr(w), sg, _natptr(xv), out)
+    rb(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(name, xv), Cint,
+        (Int64, Ptr{Int32}, Ptr{Float64}, Cint, Ptr{Float64}, Ref{Float64}),
+        ne, _natptr(idx), _natptr(w), sg, _natptr(xv), out)
+    f = xv -> (o = Ref(0.0); _natcheck(rb(:exn_raybends_obj, xv, o), :exn_raybends_obj); o[])
+    grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(rb(:exn_raybends_grad, xv, _natptr(g)), :exn_raybends_grad); g)
+    hess! = (vals, xv) -> (_natcheck(rb(:exn_raybends_hess, xv, _natptr(vals)), :exn_raybends_hess); vals)
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(Hv, idx, hbuf, v, 8))
+    c = ExaModels.ExaCore(T; backend)
     c, _ = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
     c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
-        nvar = n, f = f, grad! = grad!, hvp! = hvp!,
-        hess_rows = hr, hess_cols = hc, adapt = Val(true)))
+        nvar = n, f = f, grad! = grad!, hvp! = hvp!, hess! = hess!,
+        hess_rows = hr, hess_cols = hc, adapt = Val(false)))
     return _finish_native(c)
 end
 
@@ -701,62 +689,42 @@ well as `Float64`, as in [`raybends_model`](@ref); with 17 variables the
 Hessian reconstruction that costs RAYBENDS dearly is cheap here.
 """
 function bleachng_model(; T = Float64, backend = nothing)
-    _rb_backend_check("bleachng_model", backend)
+    T === Float64 || error("BLEACHNG: the native library evaluates in Float64")
     P, obs, lins = _bleachng_decode(T)
     n = length(P.varnames)
-    hr, hc = _rb_hess_pattern((o.idx for o in obs), 5)
-
-    f = function (xv)
-        E = eltype(xv)
-        s = zero(E)
-        for o in obs
-            r = E(o.w) * bleachng_conc(ntuple(a -> xv[o.idx[a]], Val(5)), o.par) - E(o.z)
-            s += r * r
+    no = length(obs)
+    A(v) = ExaModels.convert_array(v, backend)
+    idx = A(Int32[o.idx[a] for a in 1:5, o in obs])
+    par = A(Float64[o.par[a] for a in 1:5, o in obs])
+    w = A(Float64[o.w for o in obs]); z = A(Float64[o.z for o in obs])
+    hbuf = A(zeros(T, 15 * no))
+    hr = Vector{Int}(undef, 15 * length(obs))
+    hc = Vector{Int}(undef, 15 * length(obs))
+    let p = 0
+        for e in obs, a in 1:5, b in 1:a
+            p += 1
+            I, J = e.idx[a], e.idx[b]
+            hr[p], hc[p] = max(I, J), min(I, J)
         end
-        return s
     end
-    grad! = function (g, xv)
-        E = eltype(g)
-        fill!(g, zero(E))
-        for o in obs
-            val, gr = bleachng_grad(ntuple(a -> E(xv[o.idx[a]]), Val(5)), o.par)
-            w = E(o.w)
-            r2 = 2 * (w * val - E(o.z)) * w
-            for a in 1:5
-                g[o.idx[a]] += r2 * gr[a]
-            end
-        end
-        return g
-    end
-    # hess((w conc - z)^2) = 2 w^2 grad grad' + 2 (w conc - z) w hess(conc)
-    hvp! = function (Hv, xv, v)
-        E = eltype(Hv)
-        fill!(Hv, zero(E))
-        for o in obs
-            d = ntuple(a -> E(v[o.idx[a]]), Val(5))
-            val, gr, hd = bleachng_grad_hvp(ntuple(a -> E(xv[o.idx[a]]), Val(5)), d, o.par)
-            w = E(o.w)
-            r2 = 2 * (w * val - E(o.z)) * w
-            gv = zero(E)
-            for a in 1:5
-                gv += gr[a] * d[a]
-            end
-            c1 = 2 * w * w * gv
-            for a in 1:5
-                Hv[o.idx[a]] += c1 * gr[a] + r2 * hd[a]
-            end
-        end
-        return Hv
-    end
-
-    c = ExaModels.ExaCore(T)
+    bl(name, xv, out::Ptr{Float64}) = ccall(_natfn(name, xv), Cint,
+        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
+        no, _natptr(idx), _natptr(par), _natptr(w), _natptr(z), _natptr(xv), out)
+    bl(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(name, xv), Cint,
+        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ref{Float64}),
+        no, _natptr(idx), _natptr(par), _natptr(w), _natptr(z), _natptr(xv), out)
+    f = xv -> (o = Ref(0.0); _natcheck(bl(:exn_bleachng_obj, xv, o), :exn_bleachng_obj); o[])
+    grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(bl(:exn_bleachng_grad, xv, _natptr(g)), :exn_bleachng_grad); g)
+    hess! = (vals, xv) -> (_natcheck(bl(:exn_bleachng_hess, xv, _natptr(vals)), :exn_bleachng_hess); vals)
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(Hv, idx, hbuf, v, 5))
+    c = ExaModels.ExaCore(T; backend)
     c, x = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
     if !isempty(lins)
         data = [(a = l[1], j = l[2], z = l[3]) for l in lins]
         c, _ = ExaModels.add_obj(c, Base.Generator(d -> (d.a * x[d.j] - d.z)^2, data))
     end
     c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
-        nvar = n, f = f, grad! = grad!, hvp! = hvp!,
-        hess_rows = hr, hess_cols = hc, adapt = Val(true)))
+        nvar = n, f = f, grad! = grad!, hvp! = hvp!, hess! = hess!,
+        hess_rows = hr, hess_cols = hc, adapt = Val(false)))
     return _finish_native(c)
 end
