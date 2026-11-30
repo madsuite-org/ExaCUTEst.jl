@@ -62,7 +62,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -91,5 +90,5 @@ jobs:
           git checkout -b "$branch"
           git commit -m "Pin the native library to $GITHUB_REF_NAME" -- Artifacts.toml
           git push origin "$branch"
-          gh pr create --draft --base master --head "$branch" --title "Pin the native library to $GITHUB_REF_NAME" \
-              --body "Points Artifacts.toml at the assets of release $GITHUB_REF_NAME."
+          # Actions may not open pull requests in this repository, so the branch is opened by hand.
+          echo "Open a pull request from \`$branch\`: https://github.com/$GITHUB_REPOSITORY/compare/master...$branch" >> "$GITHUB_STEP_SUMMARY"

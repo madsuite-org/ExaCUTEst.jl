@@ -80,8 +80,9 @@ in `Float64` only.
   Volta on.
 - `.github/workflows/Natives.yml` builds the host and CUDA libraries in
   manylinux containers and smoke-tests them. A `natives-vN` tag publishes them
-  as a release and opens a pull request that pins them in `Artifacts.toml`
-  (`csrc/pin_artifacts.jl`).
+  as a release and pushes a branch `pin-natives-vN` that pins them in
+  `Artifacts.toml` (`csrc/pin_artifacts.jl`); Actions may not open pull
+  requests in this repository, so the pull request is opened by hand.
 - At run time the library comes from the environment variable
   `EXACUTEST_NATIVES_PATH` (`EXACUTEST_NATIVES_CUDA_PATH` for the device
   build), else the preference `natives_path` (`set_natives_path`), else the
