@@ -510,13 +510,6 @@ BigFloat evaluations are part of the verification.
 """
 function jimack_model(; T = Float64, backend = nothing,
                       fortran_literals::Symbol = :single)
-    # The oracle's callbacks run on the CPU, so a backend is refused rather
-    # than ignored: accepting one would misreport where the model lives.
-    # `jimack_pointwise` is type-generic, allocation-free and branch-free on
-    # values, so a device path needs the oracle wiring and not a rewrite.
-    backend === nothing || error(
-        "jimack_model does not take a backend: the port's callbacks run on " *
-        "the CPU. jimack_pointwise itself is GPU-safe.")
 
     P = ExaModelsSIF.sif_decode(sif_problem_path("JIMACK"); external = :defer)
     P.external_types == Dict("INTEGRAL" => :IEINT) || error(
@@ -573,60 +566,41 @@ function jimack_model(; T = Float64, backend = nothing,
 
     els = jimack_elements(P, T, elemnames; n, m, delta, epsv, w)
     scale = T(g.scale)
+    T === Float64 || error("JIMACK: the native library evaluates in Float64")
+    A(v) = ExaModels.convert_array(v, backend)
+    ne = length(els)
+    idx = A(Int32[e.idx[t] for t in 1:24, e in els])
+    g1 = A(Float64[e.g1[t] for t in 1:24, e in els]); g2 = A(Float64[e.g2[t] for t in 1:24, e in els])
+    c1 = A(Float64[e.c1[t] for t in 1:3, e in els]); c2 = A(Float64[e.c2[t] for t in 1:3, e in els])
+    hbuf = A(zeros(T, 300 * ne))
 
-    # Hessian sparsity: the union of the elements' lower-triangular 24x24
-    # blocks. Deduplicated, because hess_coord! ASSIGNS each slot from the hvp
-    # result rather than accumulating, so a repeated (row, col) would be
-    # double counted downstream.
-    pairs = Set{Tuple{Int,Int}}()
-    for e in els, t1 in 1:24, t2 in 1:24
-        i, j = e.idx[t1], e.idx[t2]
-        i >= j && push!(pairs, (i, j))
-    end
-    sp = sort!(collect(pairs))
-    hr = first.(sp)
-    hc = last.(sp)
-
-    f = function (x)
-        E = eltype(x)
-        s = zero(E)
-        for e in els
-            s += jimack_element_value(e, ntuple(t -> x[e.idx[t]], Val(24)))
+    # One 24 x 24 lower-triangle block per element, duplicates summed by the consumer.
+    hr = Vector{Int}(undef, 300 * ne)
+    hc = Vector{Int}(undef, 300 * ne)
+    let p = 0
+        for e in els, i in 1:24, j in 1:i
+            p += 1
+            I, J = e.idx[i], e.idx[j]
+            hr[p], hc[p] = max(I, J), min(I, J)
         end
-        return s / E(scale)
     end
 
-    grad! = function (gv, x)
-        E = eltype(gv)
-        fill!(gv, zero(E))
-        for e in els
-            gp = jimack_element_grad(e, ntuple(t -> E(x[e.idx[t]]), Val(24)))
-            for t in 1:24
-                gv[e.idx[t]] += gp[t]
-            end
-        end
-        gv ./= E(scale)
-        return gv
-    end
+    jim(name, xv, out::Ptr{Float64}) = ccall(_natfn(name, xv), Cint,
+        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Float64, Ptr{Float64}, Ptr{Float64}),
+        ne, _natptr(idx), _natptr(g1), _natptr(g2), _natptr(c1), _natptr(c2), Float64(scale), _natptr(xv), out)
+    jim(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(name, xv), Cint,
+        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Float64, Ptr{Float64}, Ref{Float64}),
+        ne, _natptr(idx), _natptr(g1), _natptr(g2), _natptr(c1), _natptr(c2), Float64(scale), _natptr(xv), out)
 
-    hvp! = function (Hv, x, v)
-        E = eltype(Hv)
-        fill!(Hv, zero(E))
-        for e in els
-            h = jimack_element_hvp(e, ntuple(t -> E(x[e.idx[t]]), Val(24)),
-                                   ntuple(t -> E(v[e.idx[t]]), Val(24)))
-            for t in 1:24
-                Hv[e.idx[t]] += h[t]
-            end
-        end
-        Hv ./= E(scale)
-        return Hv
-    end
+    f = xv -> (o = Ref(0.0); _natcheck(jim(:exn_jimack_obj, xv, o), :exn_jimack_obj); o[])
+    grad! = (gv, xv) -> (fill!(gv, zero(eltype(gv))); _natcheck(jim(:exn_jimack_grad, xv, _natptr(gv)), :exn_jimack_grad); gv)
+    hess! = (vals, xv) -> (_natcheck(jim(:exn_jimack_hess, xv, _natptr(vals)), :exn_jimack_hess); vals)
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(Hv, idx, hbuf, v, 24))
 
-    c = ExaModels.ExaCore(T)
+    c = ExaModels.ExaCore(T; backend)
     c, _ = ExaModels.add_var(c, nvar; start = P.x0, lvar = P.lvar, uvar = P.uvar)
     c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
-        nvar = nvar, f = f, grad! = grad!, hvp! = hvp!,
-        hess_rows = hr, hess_cols = hc, adapt = Val(true)))
+        nvar = nvar, f = f, grad! = grad!, hvp! = hvp!, hess! = hess!,
+        hess_rows = hr, hess_cols = hc, adapt = Val(false)))
     return _finish_native(c)
 end
