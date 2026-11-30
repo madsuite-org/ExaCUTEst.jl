@@ -110,25 +110,25 @@ function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
                 jr[p], jc[p] = i, o.idx[a]
             end
         end
-        conhess! = (vals, xv, y) -> begin
+        conhess! = _dense_out((vals, xv, y) -> begin
             rc = ccall(_natfn(:exn_ba_conhess, xv), Cint,
                        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
                        nobs, _natptr(idx), _natptr(yres), _natptr(w), rod, _natptr(xv), _natptr(y), _natptr(vals))
             _natcheck(rc, :exn_ba_conhess)
             vals
-        end
+        end)
         vor = ExaModels.VectorNonlinearOracle(;
             nvar = n, ncon = nobs,
             jac_rows = jr, jac_cols = jc, hess_rows = hr, hess_cols = hc,
             lcon = zeros(T, nobs), ucon = zeros(T, nobs),
-            f! = (cv, xv) -> (_natcheck(sq(:exn_ba_cons, xv, _natptr(cv)), :exn_ba_cons); cv),
-            jac! = (vals, xv) -> begin
+            f! = _dense_out((cv, xv) -> (_natcheck(sq(:exn_ba_cons, xv, _natptr(cv)), :exn_ba_cons); cv)),
+            jac! = _dense_out((vals, xv) -> begin
                 rc = ccall(_natfn(:exn_ba_jac, xv), Cint,
                            (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}),
                            nobs, _natptr(idx), _natptr(yres), _natptr(w), rod, _natptr(xv), _natptr(vals))
                 _natcheck(rc, :exn_ba_jac)
                 vals
-            end,
+            end),
             hess! = conhess!,
             hvp! = (Hv, xv, y, v) -> (fill!(Hv, zero(eltype(Hv))); conhess!(hbuf, xv, y); _nat_blockhv!(Hv, idx, hbuf, v, 12)),
             adapt = Val(false))

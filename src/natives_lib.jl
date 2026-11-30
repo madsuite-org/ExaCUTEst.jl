@@ -53,6 +53,19 @@ _natfn(name::Symbol, a::AbstractArray) =
 # The first entry of a (possibly device) vector, as a host value.
 _nat_first(y::AbstractArray) = y[1]
 
+# ExaModels may pass a callback a view into a larger buffer as its output, for example
+# `view(hessbuffer, hess_idx)` in a device `hprod!`. The library writes through a pointer
+# into a dense array, so such an output is computed into a dense temporary and copied in.
+_natdense(::Array) = true
+_natdense(::AbstractArray) = false
+_dense_out(f!) = (out, args...) -> begin
+    _natdense(out) && return f!(out, args...)
+    tmp = similar(out)
+    f!(tmp, args...)
+    out .= tmp
+    return out
+end
+
 _natcheck(rc, name) = rc == 0 || error("exacutest_natives: $name returned $rc")
 
 # H v += blocks (K(K+1)/2 lower-triangle entries per element at the variables idx).

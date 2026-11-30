@@ -166,6 +166,8 @@ wrong value, and fails at any size.
 
 - `test/native_verify.jl` compares the 34 native implementations against the
   Fortran.
+- `test/native_gpu_verify.jl` compares each native model on a CUDA device
+  against the same model on the CPU.
 - `test/collection/` runs the full comparison over the collection; its
   [README](test/collection/README.md) describes how to run it and how each
   verdict is decided.

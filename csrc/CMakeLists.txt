@@ -25,6 +25,14 @@ endif()
 
 add_library(exacutest_natives SHARED ${SOURCES})
 target_include_directories(exacutest_natives PUBLIC include PRIVATE src)
+# No fused multiply-add contraction, on the host or the device: both then round every
+# operation as written, so a device result equals the host result, which is the one compared
+# with the Fortran. With contraction the device Hessian of RAYBENDS differs from the host's
+# by 1e-9 relative on its worst entry.
+target_compile_options(exacutest_natives PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>
+    $<$<COMPILE_LANGUAGE:HIP>:-ffp-contract=off>
+    $<$<COMPILE_LANGUAGE:CUDA>:-fmad=false>)
 if(NOT EXN_GPU STREQUAL "OFF")
     target_compile_definitions(exacutest_natives PRIVATE EXN_HAVE_DEVICE)
 endif()

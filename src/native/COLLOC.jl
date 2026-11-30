@@ -350,9 +350,9 @@ function colloc_model(name::AbstractString, sysfor, ::Val{NX}, ::Val{NU};
         sysid, _natptr(dsp), nel, _natptr(idx), _natptr(tt), _natptr(t1), _natptr(eid), _natptr(erow), _natptr(ew),
         _natptr(xv), _natptr(out))
 
-    f! = (res, xv) -> (fill!(res, zero(eltype(res))); _natcheck(cl(:exn_colloc_cons, xv, res), :exn_colloc_cons); nothing)
-    jac! = (vals, xv) -> (_natcheck(cl(:exn_colloc_jac, xv, vals), :exn_colloc_jac); nothing)
-    hess! = (vals, xv, y) -> begin
+    f! = _dense_out((res, xv) -> (fill!(res, zero(eltype(res))); _natcheck(cl(:exn_colloc_cons, xv, res), :exn_colloc_cons); nothing))
+    jac! = _dense_out((vals, xv) -> (_natcheck(cl(:exn_colloc_jac, xv, vals), :exn_colloc_jac); nothing))
+    hess! = _dense_out((vals, xv, y) -> begin
         rc = ccall(_natfn(:exn_colloc_hess, xv), Cint,
             (Cint, Ptr{Float64}, Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Int32}, Ptr{Int32}, Ptr{Float64},
              Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
@@ -360,7 +360,7 @@ function colloc_model(name::AbstractString, sysfor, ::Val{NX}, ::Val{NU};
             _natptr(xv), _natptr(y), _natptr(vals))
         _natcheck(rc, :exn_colloc_hess)
         nothing
-    end
+    end)
 
     hstruct! = (rows, cols) -> begin
         for e in elems, a in 1:nv, b in 1:a

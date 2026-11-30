@@ -143,6 +143,7 @@ The verification scripts switch themselves to the `test/gpu` environment
 ```
 julia --project=. test/native_verify.jl            # all of native_problems()
 julia --project=. test/native_verify.jl CAR2 SARO  # a subset
+julia --project=. test/native_gpu_verify.jl        # each native model on CUDA against the CPU
 ```
 
 Results append to TSV files under `runs/`, which is not tracked.

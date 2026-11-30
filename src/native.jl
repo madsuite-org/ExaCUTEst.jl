@@ -67,7 +67,8 @@ const NATIVE_MODELS = Dict{String,Function}(
 # Build-time only, and not reentrant.
 const _RETURN_CORE = Ref(false)
 
-_finish_native(c; kwargs...) = _RETURN_CORE[] ? c : ExaModels.ExaModel(c; kwargs...)
+_finish_native(c; prod = :auto, kwargs...) =
+    _RETURN_CORE[] ? c : ExaModels.ExaModel(c; prod = ExaModelsSIF.prodflag(prod, c), kwargs...)
 
 function _native_core(build)
     _RETURN_CORE[] = true
