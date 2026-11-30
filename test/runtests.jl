@@ -163,7 +163,8 @@ end
         @test native_problems() == sort(ext)
         nlp = ExaCUTEstModel("AKIVA")
         @test isfinite(obj(nlp, nlp.meta.x0))
-        @test eltype(ExaCUTEstModel("AKIVA"; T = Float32).meta.x0) === Float32
+        # the native library evaluates in Float64 only
+        @test_throws ErrorException ExaCUTEstModel("AKIVA"; T = Float32)
         # a native model is independent of any other built from the same name
         nlp2 = ExaCUTEstModel("AKIVA")
         @test obj(nlp2, nlp2.meta.x0) == obj(nlp, nlp.meta.x0)
