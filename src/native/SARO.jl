@@ -562,15 +562,10 @@ by a similar factor.
 BigFloat whenever the data and the values share a type.
 """
 function saro_oracle_model(name::AbstractString; T = Float64, backend = nothing)
-    # Refuse a backend rather than accept and ignore it: that would report the
-    # model as living on the device when its callbacks run on the host.
-    # `saro_kernel_model` (src/native/SARO_gpu.jl) is the builder that takes
-    # one; it calls the same `saro_stage_values` from KernelAbstractions
-    # kernels and agrees with this builder bit for bit on cons, jac and hess.
-    backend === nothing || error(
-        "saro_oracle_model does not take a backend: the port's callbacks run " *
-        "on the CPU. saro_stage_values is GPU-safe, so a device path is a " *
-        "matter of calling it from a kernel.")
+    # The stages evaluate in the native library on the host; the oracle adapts
+    # (adapt = Val(true)), so a model on a device backend hands its callbacks host
+    # copies of x and y.
+    T === Float64 || error("$name: the native library evaluates in Float64")
 
     path = sif_problem_path(name)
     P = ExaModelsSIF.sif_decode(path; external = :defer)
@@ -653,43 +648,41 @@ function saro_oracle_model(name::AbstractString; T = Float64, backend = nothing)
         end
     end
 
+    # All stages in one library call: values, Jacobians or weighted Hessians (exn_saro_stages).
+    sidx = Int32[s.idx[k] for k in 1:11, s in stages]
+    sda = Float64[d[1][k] for k in 1:11, d in stagedata]
+    sdb = Float64[d[2][k] for k in 1:11, d in stagedata]
+    stagecall(xv, V, J, W, H) = _natcheck(ccall(_exn(:exn_saro_stages), Cint,
+        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
+        nst, sidx, sda, sdb, xv, V, J, W, H), :exn_saro_stages)
+    nullp = Ptr{Float64}(C_NULL)
+    V = zeros(11 * nst); Jb = zeros(121 * nst); Wb = zeros(11 * nst); Hb = zeros(66 * nst)
+
     f! = function (cv, xv)
         Base.require_one_based_indexing(cv, xv)
-        E = eltype(cv)
         copyto!(cv, rconst)
         for p in eachindex(lrow, lcol, lval)
-            cv[lrow[p]] += E(lval[p]) * xv[lcol[p]]
+            cv[lrow[p]] += lval[p] * xv[lcol[p]]
         end
-        for (si, s) in enumerate(stages)
-            da, db = stagedata[si]
-            out = saro_stage_values(da, db,
-                                    ntuple(a -> E(xv[s.idx[a]]), Val(11)))
-            for slot in 1:11
-                r = s.rows[slot]
-                r == 0 && continue
-                cv[r] += out[slot]
-            end
+        stagecall(xv, pointer(V), nullp, nullp, nullp)
+        for (si, s) in enumerate(stages), slot in 1:11
+            r = s.rows[slot]
+            r == 0 || (cv[r] += V[11 * (si - 1) + slot])
         end
         return cv
     end
 
     jac! = function (vals, xv)
         Base.require_one_based_indexing(vals, xv)
-        E = eltype(vals)
         for p in eachindex(lval)
-            vals[p] = E(lval[p])
+            vals[p] = lval[p]
         end
+        stagecall(xv, nullp, pointer(Jb), nullp, nullp)
         p = nlin
-        for (si, s) in enumerate(stages)
-            da, db = stagedata[si]
-            J = saro_stage_jac(da, db, ntuple(a -> E(xv[s.idx[a]]), Val(11)))
-            for slot in 1:11
-                s.rows[slot] == 0 && continue
-                g = J[slot]
-                for a in 1:11
-                    p += 1
-                    vals[p] = g[a]
-                end
+        for (si, s) in enumerate(stages), slot in 1:11
+            s.rows[slot] == 0 && continue
+            for a in 1:11
+                vals[p += 1] = Jb[121 * (si - 1) + 11 * (slot - 1) + a]
             end
         end
         return vals
@@ -697,28 +690,16 @@ function saro_oracle_model(name::AbstractString; T = Float64, backend = nothing)
 
     hess! = function (vals, xv, y)
         Base.require_one_based_indexing(vals, xv, y)
-        E = eltype(vals)
-        p = 0
-        for (si, s) in enumerate(stages)
-            da, db = stagedata[si]
-            w = ntuple(slot -> s.rows[slot] == 0 ? zero(E) : E(y[s.rows[slot]]), Val(11))
-            if all(iszero, w)
-                for _ in 1:66
-                    p += 1
-                    vals[p] = zero(E)
-                end
-                continue
-            end
-            H = saro_stage_hess(da, db, ntuple(a -> E(xv[s.idx[a]]), Val(11)), w)
-            for a in 1:11, b in 1:a
-                p += 1
-                vals[p] = H[a, b]
-            end
+        for (si, s) in enumerate(stages), slot in 1:11
+            r = s.rows[slot]
+            Wb[11 * (si - 1) + slot] = r == 0 ? 0.0 : y[r]
         end
+        stagecall(xv, nullp, nullp, pointer(Wb), pointer(Hb))
+        copyto!(vals, 1, Hb, 1, 66 * nst)
         return vals
     end
 
-    c = ExaModels.ExaCore(T)
+    c = ExaModels.ExaCore(T; backend)
     c, x = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
     if !isempty(objterms)
         data = [(j = j, a = T(a)) for (j, a) in objterms]
