@@ -26,6 +26,11 @@
 # two models therefore requires the name permutation, and indexing one model's
 # vector with the other's positions silently reads the wrong variable.
 function _hs68_69_model(::Type{T}, A, B, NN; backend, prod = :auto, kwargs...) where {T}
+    c = _hs68_69_core(T, A, B, NN; backend)
+    return ExaModels.ExaModel(c; prod = ExaModelsSIF.prodflag(prod, c), kwargs...)
+end
+
+function _hs68_69_core(::Type{T}, A, B, NN; backend) where {T}
     AN = T(A) * T(NN)
     DROOTN = sqrt(T(NN))
     sq2 = sqrt(T(2))
@@ -53,7 +58,7 @@ function _hs68_69_model(::Type{T}, A, B, NN; backend, prod = :auto, kwargs...) w
         X4 - phi(DROOTN - X2) - phi(-DROOTN - X2)
     end)
 
-    return ExaModels.ExaModel(c; prod = ExaModelsSIF.prodflag(prod, c), kwargs...)
+    return c
 end
 
 """

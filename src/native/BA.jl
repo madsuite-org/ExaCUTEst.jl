@@ -127,7 +127,7 @@ function ba_observations(P, ::Type{T} = Float64) where {T}
 end
 
 
-@inline _ba_gather(x, o::BAObs) = ntuple(k -> x[o.idx[k]], 12)
+@inline _ba_gather(x, o::BAObs) = ntuple(k -> x[o.idx[k]], Val(12))
 
 "Row value: the port's projection, weighted, with the observation folded in."
 @inline function ba_row(x, o::BAObs; rodrigues::Bool = false)
@@ -137,16 +137,16 @@ end
 "Row gradient with respect to its 12 variables, by AD over ba_residual."
 function ba_row_grad(x, o::BAObs; rodrigues::Bool = false)
     v = collect(_ba_gather(x, o))
-    g = ForwardDiff.gradient(
-        z -> ba_residual(NTuple{12,eltype(z)}(z), convert(eltype(z), o.yres); rodrigues), v)
+    g = _fd_gradient(
+        z -> ba_residual(NTuple{12,eltype(z)}(z), convert(eltype(z), o.yres); rodrigues), v, Val(12))
     return o.w .* g
 end
 
 "Row Hessian (12x12) with respect to its 12 variables, by AD over ba_residual."
 function ba_row_hess(x, o::BAObs; rodrigues::Bool = false)
     v = collect(_ba_gather(x, o))
-    H = ForwardDiff.hessian(
-        z -> ba_residual(NTuple{12,eltype(z)}(z), convert(eltype(z), o.yres); rodrigues), v)
+    H = _fd_hessian(
+        z -> ba_residual(NTuple{12,eltype(z)}(z), convert(eltype(z), o.yres); rodrigues), v, Val(12))
     return o.w .* H
 end
 
@@ -312,5 +312,5 @@ function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
             adapt = Val(true))
         c = ExaModels.constraint(c, vor)
     end
-    return ExaModels.ExaModel(c)
+    return _finish_native(c)
 end

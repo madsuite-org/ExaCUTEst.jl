@@ -645,7 +645,7 @@ function colloc_model(name::AbstractString, sysfor, ::Val{NX}, ::Val{NU};
         hess_structure! = element_hessian ? hstruct! : nothing,
         adapt = Val(false))
 
-    return ExaModels.ExaModel(c)
+    return _finish_native(c)
 end
 
 """

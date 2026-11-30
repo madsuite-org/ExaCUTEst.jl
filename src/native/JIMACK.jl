@@ -628,5 +628,5 @@ function jimack_model(; T = Float64, backend = nothing,
     c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
         nvar = nvar, f = f, grad! = grad!, hvp! = hvp!,
         hess_rows = hr, hess_cols = hc, adapt = Val(true)))
-    return ExaModels.ExaModel(c)
+    return _finish_native(c)
 end

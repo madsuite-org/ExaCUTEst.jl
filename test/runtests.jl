@@ -18,6 +18,8 @@ using ExaCUTEst: ExaCUTEstModel, row_linearity, sif_variable_names,
     sif_constraint_names, classification, is_truly_unconstrained,
     external_fortran_problems, sif_problem_path, native_problems
 using Test, LinearAlgebra, SparseArrays, Random
+# The kernel builders of the native models live in the KernelAbstractions extension.
+import KernelAbstractions
 using NLPModels
 using CUTEst
 using FileWatching.Pidfile: mkpidlock

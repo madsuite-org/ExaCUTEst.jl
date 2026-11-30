@@ -378,9 +378,10 @@ function logit_oracle_model(name::AbstractString; T = Float64, backend = nothing
     hr = [idx[a] >= idx[b] ? idx[a] : idx[b] for a in 1:d.ncoef for b in 1:a]
     hc = [idx[a] >= idx[b] ? idx[b] : idx[a] for a in 1:d.ncoef for b in 1:a]
 
+    nc = Val(d.ncoef)
     grad! = (gv, xv) -> begin
         fill!(gv, zero(eltype(gv)))
-        gb = ForwardDiff.gradient(b -> hielow_loglik(b, d), gather(xv))
+        gb = _fd_gradient(b -> hielow_loglik(b, d), gather(xv), nc)
         for a in 1:d.ncoef
             gv[idx[a]] += wT * gb[a]
         end
@@ -388,7 +389,7 @@ function logit_oracle_model(name::AbstractString; T = Float64, backend = nothing
     end
     hvp! = (Hv, xv, v) -> begin
         fill!(Hv, zero(eltype(Hv)))
-        H = ForwardDiff.hessian(b -> hielow_loglik(b, d), gather(xv))
+        H = _fd_hessian(b -> hielow_loglik(b, d), gather(xv), nc)
         for a in 1:d.ncoef, b in 1:d.ncoef
             Hv[idx[a]] += wT * H[a, b] * v[idx[b]]
         end
@@ -397,7 +398,7 @@ function logit_oracle_model(name::AbstractString; T = Float64, backend = nothing
     c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
         nvar = n, f = f, grad! = grad!, hvp! = hvp!,
         hess_rows = hr, hess_cols = hc, adapt = Val(true)))
-    return ExaModels.ExaModel(c)
+    return _finish_native(c)
 end
 
 """
