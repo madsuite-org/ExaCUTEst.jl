@@ -36,8 +36,8 @@ end
 #
 # `CompiledLib` (a core built for ExaModelsCompiler, see `_native_core`) is what a compiled
 # library calls. It must pass `juliac --trim`, so it reaches no artifact or preference code:
-# it opens EXACUTEST_NATIVES_PATH if set, else `libexacutest_natives.so` from the library
-# search path, and has host functions only (a compiled device tier evaluates oracles on the
+# it opens EXACUTEST_NATIVES_PATH if set, else the copy a bundled library carries, else
+# `libexacutest_natives.so` from the library search path, and has host functions only (a compiled device tier evaluates oracles on the
 # host).
 struct PathLib end
 struct CompiledLib end
@@ -59,8 +59,15 @@ end
 
 _natives_handle(::PathLib, kind::Symbol) =
     _open_natives(kind === :cuda ? _CUDA_HANDLE : _HOST_HANDLE, _natives_libpath(kind)::String)
-_natives_handle(::CompiledLib, ::Symbol) =
-    _open_natives(_COMPILED_HANDLE, get(ENV, "EXACUTEST_NATIVES_PATH", "libexacutest_natives.so"))
+# A bundled library (`compile_all(...; bundle = true)`) carries the host library in its
+# lib/julia, next to its Julia runtime, whose Sys.BINDIR is the bundle's bin.
+function _compiled_natives_path()
+    p = get(ENV, "EXACUTEST_NATIVES_PATH", "")
+    isempty(p) || return p
+    b = joinpath(Sys.BINDIR, "..", "lib", "julia", "libexacutest_natives.so")
+    return isfile(b) ? b : "libexacutest_natives.so"
+end
+_natives_handle(::CompiledLib, ::Symbol) = _open_natives(_COMPILED_HANDLE, _compiled_natives_path())
 
 "The address of `sym` in the native library (`:host`, or `:cuda` for the device entry points)."
 _exn(L, sym::Symbol, kind::Symbol = :host) = Libdl.dlsym(_natives_handle(L, kind), sym)::Ptr{Cvoid}

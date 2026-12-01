@@ -8,10 +8,10 @@
 # the problems known to compile and evaluate; `chunk = (k, N)` compiles the k-th of N
 # parts of the list, which cnlplib's library workflow builds in parallel and joins.
 #
-# Only problems the SIF decoder reads are compiled. The 34 problems with external
-# Fortran are native Julia models here (`native_problems()`), several of them
-# oracles that the compiler does not take, so they are left out. With `device`, so are
-# problems whose cores carry buffered subexpressions.
+# The 34 problems with external Fortran are native models here (`native_problems()`):
+# their cores come from `NATIVE_CORES`, and the 30 whose Fortran depends on the variables
+# call the native library (csrc/), which a bundle carries. Their device tier evaluates
+# the oracles on the host.
 module ExaCUTEstExaModelsCompilerExt
 
 import ExaCUTEst
@@ -41,9 +41,9 @@ const LIBRARY = filter(l -> !isempty(l) && !startswith(l, '#'), strip.(readlines
 Compile the CUTEst problems named in `problems` (default: the list in `library.txt`)
 into one shared library, each as a fixed model under its name in lowercase with
 non-identifier characters replaced by `_`. `params` gives SIF parameters per problem,
-`Dict("DIXMAANA1" => Dict("M" => 1000))`. Problems in `native_problems()` are refused.
-`chunk = (k, N)` compiles only the k-th (from 0) of N interleaved parts of the sorted
-list.
+`Dict("DIXMAANA1" => Dict("M" => 1000))`. Problems in `native_problems()` compile from
+`NATIVE_CORES`; with `bundle = true` the bundle also carries the native library they call.
+`chunk = (k, N)` compiles only the k-th (from 0) of N interleaved parts of the sorted list.
 """
 function ExaModelsCompiler.compile_all(
     ::Val{ExaCUTEst};
@@ -75,7 +75,13 @@ function ExaModelsCompiler.compile_all(
                ExaModelsSIF.sif_core(ExaCUTEst.sif_problem_path(name); T, params = p)
         prefix => core
     end
-    return compile_library(path, models...; kwargs...)
+    r = compile_library(path, models...; kwargs...)
+    # The native models call the host native library (see natives_lib.jl). A bundle carries
+    # it in lib/julia, where a compiled model looks for it, so the bundle is self-contained.
+    if get(kwargs, :bundle, false) && any(p -> last(p) in native, pairs)
+        cp(ExaCUTEst._natives_libpath(:host), joinpath(r.outdir, "lib", "julia", "libexacutest_natives.so"); force = true)
+    end
+    return r
 end
 
 end # module
