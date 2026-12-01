@@ -78,11 +78,14 @@ in `Float64` only.
 - `cmake -S csrc -B build -DEXN_GPU=OFF|CUDA|HIP` builds it. The CUDA build
   emits PTX only (`compute_70`), so one library serves every NVIDIA GPU from
   Volta on.
+- The library is versioned on its own by `csrc/VERSION` (an integer). A pull
+  request that changes `csrc/` must bump it; the `Natives` workflow checks this.
 - `.github/workflows/Natives.yml` builds the host and CUDA libraries in
-  manylinux containers and smoke-tests them. A `natives-vN` tag publishes them
-  as a release and pushes a branch `pin-natives-vN` that pins them in
-  `Artifacts.toml` (`csrc/pin_artifacts.jl`); Actions may not open pull
-  requests in this repository, so the pull request is opened by hand.
+  manylinux containers, smoke-tests them, and runs the package tests against
+  them on the CPU and `test/native_gpu_verify.jl` on a GPU runner. On master, a
+  `csrc/VERSION` with no release yet is released as `natives-v<VERSION>`.
+- Pinning a release is manual: `julia csrc/pin_artifacts.jl natives-vN`
+  rewrites `Artifacts.toml`, which then goes in a pull request.
 - At run time the library comes from the environment variable
   `EXACUTEST_NATIVES_PATH` (`EXACUTEST_NATIVES_CUDA_PATH` for the device
   build), else the preference `natives_path` (`set_natives_path`), else the
