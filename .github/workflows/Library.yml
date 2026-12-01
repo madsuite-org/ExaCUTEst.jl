@@ -18,5 +18,7 @@ jobs:
     with:
       name: cutest
       chunks: "20"
+      # ExaModelsCompiler from the ExaModels.jl commit Project.toml pins (its fixes are in no release)
+      examodelscompiler-rev: "79e8e2fab49e786b742e1ad212c39258d6440720"
     permissions:
       contents: write
