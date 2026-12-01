@@ -236,6 +236,7 @@ oracle adapts (`adapt = Val(true)`), so on a device backend its callbacks run
 on host copies of `x` and `y`. `T` must be `Float64`.
 """
 function saro_oracle_model(name::AbstractString; T = Float64, backend = nothing)
+    L = _loader()
     T === Float64 || error("$name: the native library evaluates in Float64")
 
     path = sif_problem_path(name)
@@ -323,7 +324,7 @@ function saro_oracle_model(name::AbstractString; T = Float64, backend = nothing)
     sidx = Int32[s.idx[k] for k in 1:11, s in stages]
     sda = Float64[d[1][k] for k in 1:11, d in stagedata]
     sdb = Float64[d[2][k] for k in 1:11, d in stagedata]
-    stagecall(xv, V, J, W, H) = _natcheck(ccall(_exn(:exn_saro_stages), Cint,
+    stagecall(xv, V, J, W, H) = _natcheck(ccall(_exn(L, :exn_saro_stages), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
         nst, sidx, sda, sdb, xv, V, J, W, H), :exn_saro_stages)
     nullp = Ptr{Float64}(C_NULL)

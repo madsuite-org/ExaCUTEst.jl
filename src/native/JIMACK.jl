@@ -218,6 +218,7 @@ reproduces CUTEst; `:double` reads them as Float64. See the file header.
 """
 function jimack_model(; T = Float64, backend = nothing,
                       fortran_literals::Symbol = :single)
+    L = _loader()
 
     P = ExaModelsSIF.sif_decode(sif_problem_path("JIMACK"); external = :defer)
     P.external_types == Dict("INTEGRAL" => :IEINT) || error(
@@ -293,17 +294,17 @@ function jimack_model(; T = Float64, backend = nothing,
         end
     end
 
-    jim(name, xv, out::Ptr{Float64}) = ccall(_natfn(name, xv), Cint,
+    jim(name, xv, out::Ptr{Float64}) = ccall(_natfn(L, name, xv), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Float64, Ptr{Float64}, Ptr{Float64}),
         ne, _natptr(idx), _natptr(g1), _natptr(g2), _natptr(c1), _natptr(c2), Float64(scale), _natptr(xv), out)
-    jim(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(name, xv), Cint,
+    jim(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(L, name, xv), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Float64, Ptr{Float64}, Ref{Float64}),
         ne, _natptr(idx), _natptr(g1), _natptr(g2), _natptr(c1), _natptr(c2), Float64(scale), _natptr(xv), out)
 
     f = xv -> (o = Ref(0.0); _natcheck(jim(:exn_jimack_obj, xv, o), :exn_jimack_obj); o[])
     grad! = (gv, xv) -> (fill!(gv, zero(eltype(gv))); _natcheck(jim(:exn_jimack_grad, xv, _natptr(gv)), :exn_jimack_grad); gv)
     hess! = (vals, xv) -> (_natcheck(jim(:exn_jimack_hess, xv, _natptr(vals)), :exn_jimack_hess); vals)
-    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(Hv, idx, hbuf, v, 24))
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(L, Hv, idx, hbuf, v, 24))
 
     c = ExaModels.ExaCore(T; backend)
     c, _ = ExaModels.add_var(c, nvar; start = P.x0, lvar = P.lvar, uvar = P.uvar)

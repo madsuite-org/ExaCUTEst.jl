@@ -61,6 +61,7 @@ compiling it.
 """
 function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
                          rodrigues::Bool = false)
+    L = _loader()
     T === Float64 || error("ba_oracle_model: the native library evaluates in Float64")
     P = ExaModelsSIF.sif_decode(sif_problem_path(name); external = :defer)
     obs, rows, isobj = ba_observations(P, T)
@@ -78,25 +79,26 @@ function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
     hr = Vector{Int}(undef, 78 * nobs)
     hc = Vector{Int}(undef, 78 * nobs)
     let p = 0
-        for o in obs, a in 1:12, b in 1:a
+        for o in obs, a in 1:12, a2 in 1:a
             p += 1
-            i, j = o.idx[a], o.idx[b]
+            i, j = o.idx[a], o.idx[a2]
             hr[p], hc[p] = max(i, j), min(i, j)
         end
     end
 
-    # (nobs, idx, yres, w, b, rod, x, out) entry points, out a pointer or (sqobj) a Ref
-    sq(name, xv, out::Ptr{Float64}) = ccall(_natfn(name, xv), Cint,
-        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}),
-        nobs, _natptr(idx), _natptr(yres), _natptr(w), _natptr(b), rod, _natptr(xv), out)
-    sq(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(name, xv), Cint,
-        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ref{Float64}),
-        nobs, _natptr(idx), _natptr(yres), _natptr(w), _natptr(b), rod, _natptr(xv), out)
+    # (nobs, idx, yres, w, b, rod, x, out) entry points. One method, bound once, so the
+    # callbacks below capture it unboxed; sqobj writes its value into the host buffer obuf.
+    obuf = zeros(Float64, 1)
+    sq = let L = L, nobs = nobs, idx = idx, yres = yres, w = w, b = b, rod = rod
+        (name, xv, out::Ptr{Float64}) -> ccall(_natfn(L, name, xv), Cint,
+            (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}),
+            nobs, _natptr(idx), _natptr(yres), _natptr(w), _natptr(b), rod, _natptr(xv), out)
+    end
     if isobj
-        f = xv -> (o = Ref(0.0); _natcheck(sq(:exn_ba_sqobj, xv, o), :exn_ba_sqobj); o[])
+        f = xv -> (_natcheck(sq(:exn_ba_sqobj, xv, pointer(obuf)), :exn_ba_sqobj); obuf[1])
         grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(sq(:exn_ba_sqgrad, xv, _natptr(g)), :exn_ba_sqgrad); g)
         hess! = (vals, xv) -> (_natcheck(sq(:exn_ba_sqhess, xv, _natptr(vals)), :exn_ba_sqhess); vals)
-        hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(Hv, idx, hbuf, v, 12))
+        hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(L, Hv, idx, hbuf, v, 12))
         sor = ExaModels.ScalarNonlinearOracle(;
             nvar = n, f = f, grad! = grad!, hvp! = hvp!, hess! = hess!,
             hess_rows = hr, hess_cols = hc, adapt = Val(false))
@@ -111,7 +113,7 @@ function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
             end
         end
         conhess! = _dense_out((vals, xv, y) -> begin
-            rc = ccall(_natfn(:exn_ba_conhess, xv), Cint,
+            rc = ccall(_natfn(L, :exn_ba_conhess, xv), Cint,
                        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
                        nobs, _natptr(idx), _natptr(yres), _natptr(w), rod, _natptr(xv), _natptr(y), _natptr(vals))
             _natcheck(rc, :exn_ba_conhess)
@@ -123,14 +125,14 @@ function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
             lcon = zeros(T, nobs), ucon = zeros(T, nobs),
             f! = _dense_out((cv, xv) -> (_natcheck(sq(:exn_ba_cons, xv, _natptr(cv)), :exn_ba_cons); cv)),
             jac! = _dense_out((vals, xv) -> begin
-                rc = ccall(_natfn(:exn_ba_jac, xv), Cint,
+                rc = ccall(_natfn(L, :exn_ba_jac, xv), Cint,
                            (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}),
                            nobs, _natptr(idx), _natptr(yres), _natptr(w), rod, _natptr(xv), _natptr(vals))
                 _natcheck(rc, :exn_ba_jac)
                 vals
             end),
             hess! = conhess!,
-            hvp! = (Hv, xv, y, v) -> (fill!(Hv, zero(eltype(Hv))); conhess!(hbuf, xv, y); _nat_blockhv!(Hv, idx, hbuf, v, 12)),
+            hvp! = (Hv, xv, y, v) -> (fill!(Hv, zero(eltype(Hv))); conhess!(hbuf, xv, y); _nat_blockhv!(L, Hv, idx, hbuf, v, 12)),
             adapt = Val(false))
         c = ExaModels.constraint(c, vor)
     end

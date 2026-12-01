@@ -6,8 +6,6 @@
 # host functions, is `exacutest_natives_cuda`, or the preference `natives_cuda_path`; device
 # models use it through the CUDA extension.
 
-const _NATIVES_HANDLES = Dict{Symbol,Ptr{Cvoid}}()
-
 function _natives_libpath(kind::Symbol)
     env, pref, art = kind === :cuda ?
         ("EXACUTEST_NATIVES_CUDA_PATH", "natives_cuda_path", "exacutest_natives_cuda") :
@@ -30,25 +28,51 @@ function set_natives_path(path::Union{Nothing,AbstractString}; cuda::Bool = fals
     return nothing
 end
 
-function _natives_handle(kind::Symbol = :host)
-    get!(_NATIVES_HANDLES, kind) do
-        h = Libdl.dlopen(_natives_libpath(kind))
-        v = ccall(Libdl.dlsym(h, :exn_abi_version), Int64, ())
-        v == 1 || error("exacutest_natives ABI $v, expected 1")
-        h
-    end
+# How a model's callbacks find the library. The callbacks capture one of these when the
+# model is built.
+#
+# `PathLib` (an ordinary model) resolves the library from EXACUTEST_NATIVES_PATH, the
+# preference, or the lazy artifact, and has a host and a CUDA library.
+#
+# `CompiledLib` (a core built for ExaModelsCompiler, see `_native_core`) is what a compiled
+# library calls. It must pass `juliac --trim`, so it reaches no artifact or preference code:
+# it opens EXACUTEST_NATIVES_PATH if set, else `libexacutest_natives.so` from the library
+# search path, and has host functions only (a compiled device tier evaluates oracles on the
+# host).
+struct PathLib end
+struct CompiledLib end
+
+const _HOST_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
+const _CUDA_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
+const _COMPILED_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
+
+_loader() = _RETURN_CORE[] ? CompiledLib() : PathLib()
+
+function _open_natives(r::Base.RefValue{Ptr{Cvoid}}, path::String)
+    r[] == C_NULL || return r[]
+    h = Libdl.dlopen(path)::Ptr{Cvoid}
+    v = ccall(Libdl.dlsym(h, :exn_abi_version)::Ptr{Cvoid}, Int64, ())
+    v == 1 || error("exacutest_natives: unexpected ABI version")
+    r[] = h
+    return h
 end
 
+_natives_handle(::PathLib, kind::Symbol) =
+    _open_natives(kind === :cuda ? _CUDA_HANDLE : _HOST_HANDLE, _natives_libpath(kind)::String)
+_natives_handle(::CompiledLib, ::Symbol) =
+    _open_natives(_COMPILED_HANDLE, get(ENV, "EXACUTEST_NATIVES_PATH", "libexacutest_natives.so"))
+
 "The address of `sym` in the native library (`:host`, or `:cuda` for the device entry points)."
-_exn(sym::Symbol, kind::Symbol = :host) = Libdl.dlsym(_natives_handle(kind), sym)
+_exn(L, sym::Symbol, kind::Symbol = :host) = Libdl.dlsym(_natives_handle(L, kind), sym)::Ptr{Cvoid}
 
 # Which library and entry point an array calls, and its address. Host arrays use the host
 # functions; the CUDA extension adds methods for CuArray, which use the _d functions of the
 # CUDA library with device pointers.
 _natkind(::AbstractArray) = :host
 _natptr(a::Array) = pointer(a)
-_natfn(name::Symbol, a::AbstractArray) =
-    _natkind(a) === :host ? _exn(name, :host) : _exn(Symbol(name, :_d), _natkind(a))
+_natfn(L::PathLib, name::Symbol, a::AbstractArray) =
+    _natkind(a) === :host ? _exn(L, name, :host) : _exn(L, Symbol(name, :_d), _natkind(a))
+_natfn(L::CompiledLib, name::Symbol, ::Array) = _exn(L, name)
 
 # The first entry of a (possibly device) vector, as a host value.
 _nat_first(y::AbstractArray) = y[1]
@@ -69,9 +93,9 @@ end
 _natcheck(rc, name) = rc == 0 || error("exacutest_natives: $name returned $rc")
 
 # H v += blocks (K(K+1)/2 lower-triangle entries per element at the variables idx).
-function _nat_blockhv!(hv, idx, vals, v, k::Int)
+function _nat_blockhv!(L, hv, idx, vals, v, k::Int)
     ne = size(idx, 2)
-    rc = ccall(_natfn(:exn_blockhv, hv), Cint, (Int64, Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
+    rc = ccall(_natfn(L, :exn_blockhv, hv), Cint, (Int64, Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
                ne, k, _natptr(idx), _natptr(vals), _natptr(v), _natptr(hv))
     _natcheck(rc, :exn_blockhv)
     return hv

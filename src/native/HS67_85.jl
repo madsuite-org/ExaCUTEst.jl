@@ -130,17 +130,21 @@ native library evaluates it: callable on the element's variables for the slot va
 `_slot_jac` and `_slot_hess` methods for its derivatives. `single` is HS67's
 reading of the Fortran literals (rounded through Float32, CUTEst's reading).
 """
-struct NativeSlots{N,NS}
+struct NativeSlots{N,NS,L}
     which::Symbol
     single::Bool
+    lib::L
 end
+NativeSlots{N,NS}(which::Symbol, single::Bool) where {N,NS} =
+    (L = _loader(); NativeSlots{N,NS,typeof(L)}(which, single, L))
 
 function _natslots!(p::NativeSlots, x::Vector{Float64}, vals, jac, w, hessw)
+    L = p.lib
     P(a) = a === nothing ? Ptr{Float64}(C_NULL) : pointer(a)
     rc = p.which === :hs67 ?
-        ccall(_exn(:exn_hs67_slots), Cint, (Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
+        ccall(_exn(L, :exn_hs67_slots), Cint, (Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
               x, Cint(p.single), P(vals), P(jac), P(w), P(hessw)) :
-        ccall(_exn(:exn_hs85_slots), Cint, (Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
+        ccall(_exn(L, :exn_hs85_slots), Cint, (Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
               x, P(vals), P(jac), P(w), P(hessw))
     _natcheck(rc, p.which)
     return nothing

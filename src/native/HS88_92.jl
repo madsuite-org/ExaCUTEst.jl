@@ -14,6 +14,7 @@
 # dense and the Hessian block is the full lower triangle.
 function _hs88_constraint!(core, ::Val{N}, idx::NTuple{N,Int}, nvar::Int,
                            w::T, cst::T, lcon::T, ucon::T) where {N,T}
+    L = _loader()
     T === Float64 || error("HS88-92: the native library evaluates in Float64")
     jr = ones(Int, N)
     jc = Int[idx[k] for k in 1:N]
@@ -33,19 +34,19 @@ function _hs88_constraint!(core, ::Val{N}, idx::NTuple{N,Int}, nvar::Int,
         jac_rows = jr, jac_cols = jc, hess_rows = hr, hess_cols = hc,
         lcon = T[lcon], ucon = T[ucon],
         f! = _dense_out((cv, xv) -> begin
-            rc = ccall(_natfn(:exn_hs88_cons, xv), Cint, (Int64, Ptr{Int32}, Float64, Float64, Ptr{Float64}, Ptr{Float64}),
+            rc = ccall(_natfn(L, :exn_hs88_cons, xv), Cint, (Int64, Ptr{Int32}, Float64, Float64, Ptr{Float64}, Ptr{Float64}),
                        N, _natptr(id32), w, cst, _natptr(xv), _natptr(cv))
             _natcheck(rc, :exn_hs88_cons)
             cv
         end),
         jac! = _dense_out((vals, xv) -> begin
-            rc = ccall(_natfn(:exn_hs88_jac, xv), Cint, (Int64, Ptr{Int32}, Float64, Ptr{Float64}, Ptr{Float64}),
+            rc = ccall(_natfn(L, :exn_hs88_jac, xv), Cint, (Int64, Ptr{Int32}, Float64, Ptr{Float64}, Ptr{Float64}),
                        N, _natptr(id32), w, _natptr(xv), _natptr(vals))
             _natcheck(rc, :exn_hs88_jac)
             vals
         end),
         hess! = _dense_out((vals, xv, y) -> begin
-            rc = ccall(_natfn(:exn_hs88_hess, xv), Cint, (Int64, Ptr{Int32}, Float64, Ptr{Float64}, Float64, Ptr{Float64}),
+            rc = ccall(_natfn(L, :exn_hs88_hess, xv), Cint, (Int64, Ptr{Int32}, Float64, Ptr{Float64}, Float64, Ptr{Float64}),
                        N, _natptr(id32), w, _natptr(xv), Float64(_nat_first(y)), _natptr(vals))
             _natcheck(rc, :exn_hs88_hess)
             vals

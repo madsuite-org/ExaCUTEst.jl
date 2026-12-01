@@ -327,6 +327,7 @@ function colloc_model(name::AbstractString, sysfor, ::Val{NX}, ::Val{NU};
                       T = Float64, backend = nothing, element_hessian::Bool = true,
                       ref_param_rounding::Bool = false,
                       kwargs...) where {NX,NU}
+    L = _loader()
     T === Float64 || error("$name: the native library evaluates in Float64")
     D = _colloc_decode(name, sysfor, Val(NX), Val(NU); T, ref_param_rounding,
                        kwargs...)
@@ -344,7 +345,7 @@ function colloc_model(name::AbstractString, sysfor, ::Val{NX}, ::Val{NU};
     idx = A(Int32[collocvar(e, k) for k in 1:nv, e in elems])
     tt = A(Float64[e.t for e in elems]); t1 = A(Float64[e.t1 for e in elems])
     eid = A(Int32[e.id for e in elems]); erow = A(Int32[e.row for e in elems]); ew = A(Float64[e.w for e in elems])
-    cl(fn, xv, out) = ccall(_natfn(fn, xv), Cint,
+    cl(fn, xv, out) = ccall(_natfn(L, fn, xv), Cint,
         (Cint, Ptr{Float64}, Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Int32}, Ptr{Int32}, Ptr{Float64},
          Ptr{Float64}, Ptr{Float64}),
         sysid, _natptr(dsp), nel, _natptr(idx), _natptr(tt), _natptr(t1), _natptr(eid), _natptr(erow), _natptr(ew),
@@ -353,7 +354,7 @@ function colloc_model(name::AbstractString, sysfor, ::Val{NX}, ::Val{NU};
     f! = _dense_out((res, xv) -> (fill!(res, zero(eltype(res))); _natcheck(cl(:exn_colloc_cons, xv, res), :exn_colloc_cons); nothing))
     jac! = _dense_out((vals, xv) -> (_natcheck(cl(:exn_colloc_jac, xv, vals), :exn_colloc_jac); nothing))
     hess! = _dense_out((vals, xv, y) -> begin
-        rc = ccall(_natfn(:exn_colloc_hess, xv), Cint,
+        rc = ccall(_natfn(L, :exn_colloc_hess, xv), Cint,
             (Cint, Ptr{Float64}, Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Int32}, Ptr{Int32}, Ptr{Float64},
              Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
             sysid, _natptr(dsp), nel, _natptr(idx), _natptr(tt), _natptr(t1), _natptr(eid), _natptr(erow), _natptr(ew),

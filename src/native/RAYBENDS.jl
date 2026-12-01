@@ -191,6 +191,7 @@ selects how the Fortran's four single-precision constants are read; see the
 header of this file. `T` must be `Float64`.
 """
 function raybends_model(; T = Float64, backend = nothing, single::Bool = true)
+    L = _loader()
     T === Float64 || error("RAYBENDS: the native library evaluates in Float64")
     P, els = _raybends_decode()
     n = length(P.varnames)
@@ -209,16 +210,16 @@ function raybends_model(; T = Float64, backend = nothing, single::Bool = true)
             hr[p], hc[p] = max(I, J), min(I, J)
         end
     end
-    rb(name, xv, out::Ptr{Float64}) = ccall(_natfn(name, xv), Cint,
+    rb(name, xv, out::Ptr{Float64}) = ccall(_natfn(L, name, xv), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}),
         ne, _natptr(idx), _natptr(w), sg, _natptr(xv), out)
-    rb(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(name, xv), Cint,
+    rb(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(L, name, xv), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Cint, Ptr{Float64}, Ref{Float64}),
         ne, _natptr(idx), _natptr(w), sg, _natptr(xv), out)
     f = xv -> (o = Ref(0.0); _natcheck(rb(:exn_raybends_obj, xv, o), :exn_raybends_obj); o[])
     grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(rb(:exn_raybends_grad, xv, _natptr(g)), :exn_raybends_grad); g)
     hess! = (vals, xv) -> (_natcheck(rb(:exn_raybends_hess, xv, _natptr(vals)), :exn_raybends_hess); vals)
-    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(Hv, idx, hbuf, v, 8))
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(L, Hv, idx, hbuf, v, 8))
     c = ExaModels.ExaCore(T; backend)
     c, _ = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
     c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
@@ -237,6 +238,7 @@ purely linear groups stay an ordinary SIMD ExaModels objective. Variables are
 in SIF declaration order. `T` must be `Float64`.
 """
 function bleachng_model(; T = Float64, backend = nothing)
+    L = _loader()
     T === Float64 || error("BLEACHNG: the native library evaluates in Float64")
     P, obs, lins = _bleachng_decode(T)
     n = length(P.varnames)
@@ -255,16 +257,16 @@ function bleachng_model(; T = Float64, backend = nothing)
             hr[p], hc[p] = max(I, J), min(I, J)
         end
     end
-    bl(name, xv, out::Ptr{Float64}) = ccall(_natfn(name, xv), Cint,
+    bl(name, xv, out::Ptr{Float64}) = ccall(_natfn(L, name, xv), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
         no, _natptr(idx), _natptr(par), _natptr(w), _natptr(z), _natptr(xv), out)
-    bl(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(name, xv), Cint,
+    bl(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(L, name, xv), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ref{Float64}),
         no, _natptr(idx), _natptr(par), _natptr(w), _natptr(z), _natptr(xv), out)
     f = xv -> (o = Ref(0.0); _natcheck(bl(:exn_bleachng_obj, xv, o), :exn_bleachng_obj); o[])
     grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(bl(:exn_bleachng_grad, xv, _natptr(g)), :exn_bleachng_grad); g)
     hess! = (vals, xv) -> (_natcheck(bl(:exn_bleachng_hess, xv, _natptr(vals)), :exn_bleachng_hess); vals)
-    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(Hv, idx, hbuf, v, 5))
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(L, Hv, idx, hbuf, v, 5))
     c = ExaModels.ExaCore(T; backend)
     c, x = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
     if !isempty(lins)
