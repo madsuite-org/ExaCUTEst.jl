@@ -71,7 +71,8 @@ function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
     idx = A(Int32[o.idx[k] for k in 1:12, o in obs])
     yres = A(Float64[o.yres for o in obs]); w = A(Float64[o.w for o in obs]); b = A(Float64[o.b for o in obs])
     rod = Cint(rodrigues)
-    hbuf = A(zeros(T, 78 * nobs))              # Hessian blocks, for hvp!
+    nhbuf = 78 * nobs
+    hbuf = Ref(A(zeros(T, 0)))              # Hessian blocks, for hvp!
 
     c = ExaModels.ExaCore(T; backend)
     c, x = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
@@ -98,7 +99,7 @@ function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
         f = xv -> (_natcheck(sq(:exn_ba_sqobj, xv, pointer(obuf)), :exn_ba_sqobj); obuf[1])
         grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(sq(:exn_ba_sqgrad, xv, _natptr(g)), :exn_ba_sqgrad); g)
         hess! = (vals, xv) -> (_natcheck(sq(:exn_ba_sqhess, xv, _natptr(vals)), :exn_ba_sqhess); vals)
-        hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(L, Hv, idx, hbuf, v, 12))
+        hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hb = _scratch!(hbuf, nhbuf); hess!(hb, xv); _nat_blockhv!(L, Hv, idx, hb, v, 12))
         sor = ExaModels.ScalarNonlinearOracle(;
             nvar = n, f = f, grad! = grad!, hvp! = hvp!, hess! = hess!,
             hess_rows = hr, hess_cols = hc, adapt = Val(false))
@@ -132,7 +133,7 @@ function ba_oracle_model(name::AbstractString; T = Float64, backend = nothing,
                 vals
             end),
             hess! = conhess!,
-            hvp! = (Hv, xv, y, v) -> (fill!(Hv, zero(eltype(Hv))); conhess!(hbuf, xv, y); _nat_blockhv!(L, Hv, idx, hbuf, v, 12)),
+            hvp! = (Hv, xv, y, v) -> (fill!(Hv, zero(eltype(Hv))); hb = _scratch!(hbuf, nhbuf); conhess!(hb, xv, y); _nat_blockhv!(L, Hv, idx, hb, v, 12)),
             adapt = Val(false))
         c = ExaModels.constraint(c, vor)
     end

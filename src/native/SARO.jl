@@ -327,13 +327,15 @@ function saro_oracle_model(name::AbstractString; T = Float64, backend = nothing)
     stagecall(xv, V, J, W, H) = _natcheck(ccall(_exn(L, :exn_saro_stages), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
         nst, sidx, sda, sdb, xv, V, J, W, H), :exn_saro_stages)
+    nl = length(lval)
+    length(lrow) == length(lcol) == nl || error("SARO: inconsistent linear part")
     nullp = Ptr{Float64}(C_NULL)
     V = zeros(11 * nst); Jb = zeros(121 * nst); Wb = zeros(11 * nst); Hb = zeros(66 * nst)
 
     f! = function (cv, xv)
         Base.require_one_based_indexing(cv, xv)
         copyto!(cv, rconst)
-        for p in eachindex(lrow, lcol, lval)
+        for p in 1:nl
             cv[lrow[p]] += lval[p] * xv[lcol[p]]
         end
         stagecall(xv, pointer(V), nullp, nullp, nullp)

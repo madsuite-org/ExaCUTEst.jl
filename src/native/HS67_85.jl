@@ -152,19 +152,19 @@ end
 
 function (p::NativeSlots{N,NS})(v::NTuple{N}) where {N,NS}
     out = Vector{Float64}(undef, NS)
-    _natslots!(p, Float64[v...], out, nothing, nothing, nothing)
+    _natslots!(p, Float64[v[i] for i in 1:N], out, nothing, nothing, nothing)
     return ntuple(s -> out[s], Val(NS))
 end
 
 function _slot_jac(p::NativeSlots{N,NS}, v::NTuple{N,Float64}) where {N,NS}
     J = Vector{Float64}(undef, NS * N)
-    _natslots!(p, Float64[v...], nothing, J, nothing, nothing)
+    _natslots!(p, Float64[v[i] for i in 1:N], nothing, J, nothing, nothing)
     return ntuple(s -> ntuple(a -> J[N * (s - 1) + a], Val(N)), Val(NS))
 end
 
 function _slot_hess(p::NativeSlots{N,NS}, v::NTuple{N,Float64}, w::NTuple{NS,Float64}) where {N,NS}
     h = Vector{Float64}(undef, N * (N + 1) ÷ 2)
-    _natslots!(p, Float64[v...], nothing, nothing, Float64[w...], h)
+    _natslots!(p, Float64[v[i] for i in 1:N], nothing, nothing, Float64[w[i] for i in 1:NS], h)
     lt(a, b) = a >= b ? h[a * (a - 1) ÷ 2 + b] : h[b * (b - 1) ÷ 2 + a]
     return ntuple(a -> ntuple(b -> lt(a, b), Val(N)), Val(N))
 end

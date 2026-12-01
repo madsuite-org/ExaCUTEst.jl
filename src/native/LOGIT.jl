@@ -200,22 +200,18 @@ function _hielow_native_model(name, P, d::HieLoWData, idx::NTuple{NC,Int}, w, cs
     id32 = A(Int32[idx...])
     nn, nc, no, nm = d.nnoeud, d.ncoef, d.nobs, size(d.utcoef, 2)
     wf = Float64(w)
-    hbuf = A(zeros(T, nc * (nc + 1) ÷ 2))
+    nhbuf = nc * (nc + 1) ÷ 2
+    hbuf = Ref(A(zeros(T, 0)))
     hl(fn, xv, out::Ptr{Float64}) = ccall(_natfn(L, fn, xv), Cint,
         (Int64, Int64, Int64, Int64, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32},
          Ptr{Float64}, Ptr{UInt8}, Ptr{Int32}, Float64, Ptr{Float64}, Ptr{Float64}),
         nn, nc, no, nm, _natptr(ar), _natptr(th), _natptr(ul), _natptr(uc), _natptr(ua), _natptr(ch),
         _natptr(ca), _natptr(di), _natptr(id32), wf, _natptr(xv), out)
-    hl(fn, xv, out::Base.RefValue{Float64}) = ccall(_natfn(L, fn, xv), Cint,
-        (Int64, Int64, Int64, Int64, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32}, Ptr{Int32},
-         Ptr{Float64}, Ptr{UInt8}, Ptr{Int32}, Float64, Ptr{Float64}, Ref{Float64}),
-        nn, nc, no, nm, _natptr(ar), _natptr(th), _natptr(ul), _natptr(uc), _natptr(ua), _natptr(ch),
-        _natptr(ca), _natptr(di), _natptr(id32), wf, _natptr(xv), out)
-
-    f = xv -> (o = Ref(0.0); _natcheck(hl(:exn_hielow_obj, xv, o), :exn_hielow_obj); o[] - cst)
+    obuf_hl = zeros(Float64, 1)
+    f = xv -> (_natcheck(hl(:exn_hielow_obj, xv, pointer(obuf_hl)), :exn_hielow_obj); obuf_hl[1] - cst)
     grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(hl(:exn_hielow_grad, xv, _natptr(g)), :exn_hielow_grad); g)
     hess! = (vals, xv) -> (_natcheck(hl(:exn_hielow_hess, xv, _natptr(vals)), :exn_hielow_hess); vals)
-    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(L, Hv, reshape(id32, nc, 1), hbuf, v, nc))
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hb = _scratch!(hbuf, nhbuf); hess!(hb, xv); _nat_blockhv!(L, Hv, reshape(id32, nc, 1), hb, v, nc))
 
     n = length(P.varnames)
     hr = [max(idx[a], idx[b]) for a in 1:nc for b in 1:a]

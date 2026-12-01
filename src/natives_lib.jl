@@ -90,6 +90,10 @@ _dense_out(f!) = (out, args...) -> begin
     return out
 end
 
+# A scratch buffer of length n, allocated on first use rather than when the model is built,
+# so that a compiled library does not store it.
+_scratch!(r::Base.RefValue, n::Int) = (length(r[]) == n || (r[] = similar(r[], n)); r[])
+
 _natcheck(rc, name) = rc == 0 || error("exacutest_natives: $name returned $rc")
 
 # H v += blocks (K(K+1)/2 lower-triangle entries per element at the variables idx).

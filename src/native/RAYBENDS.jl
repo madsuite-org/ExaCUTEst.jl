@@ -200,7 +200,8 @@ function raybends_model(; T = Float64, backend = nothing, single::Bool = true)
     idx = A(Int32[e.idx[a] for a in 1:8, e in els])
     w = A(Float64[e.w for e in els])
     sg = Cint(single)
-    hbuf = A(zeros(T, 36 * ne))
+    nhbuf = 36 * ne
+    hbuf = Ref(A(zeros(T, 0)))
     hr = Vector{Int}(undef, 36 * length(els))
     hc = Vector{Int}(undef, 36 * length(els))
     let p = 0
@@ -213,13 +214,11 @@ function raybends_model(; T = Float64, backend = nothing, single::Bool = true)
     rb(name, xv, out::Ptr{Float64}) = ccall(_natfn(L, name, xv), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Cint, Ptr{Float64}, Ptr{Float64}),
         ne, _natptr(idx), _natptr(w), sg, _natptr(xv), out)
-    rb(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(L, name, xv), Cint,
-        (Int64, Ptr{Int32}, Ptr{Float64}, Cint, Ptr{Float64}, Ref{Float64}),
-        ne, _natptr(idx), _natptr(w), sg, _natptr(xv), out)
-    f = xv -> (o = Ref(0.0); _natcheck(rb(:exn_raybends_obj, xv, o), :exn_raybends_obj); o[])
+    obuf_rb = zeros(Float64, 1)
+    f = xv -> (_natcheck(rb(:exn_raybends_obj, xv, pointer(obuf_rb)), :exn_raybends_obj); obuf_rb[1])
     grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(rb(:exn_raybends_grad, xv, _natptr(g)), :exn_raybends_grad); g)
     hess! = (vals, xv) -> (_natcheck(rb(:exn_raybends_hess, xv, _natptr(vals)), :exn_raybends_hess); vals)
-    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(L, Hv, idx, hbuf, v, 8))
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hb = _scratch!(hbuf, nhbuf); hess!(hb, xv); _nat_blockhv!(L, Hv, idx, hb, v, 8))
     c = ExaModels.ExaCore(T; backend)
     c, _ = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
     c = ExaModels.objective(c, ExaModels.ScalarNonlinearOracle(;
@@ -247,7 +246,8 @@ function bleachng_model(; T = Float64, backend = nothing)
     idx = A(Int32[o.idx[a] for a in 1:5, o in obs])
     par = A(Float64[o.par[a] for a in 1:5, o in obs])
     w = A(Float64[o.w for o in obs]); z = A(Float64[o.z for o in obs])
-    hbuf = A(zeros(T, 15 * no))
+    nhbuf = 15 * no
+    hbuf = Ref(A(zeros(T, 0)))
     hr = Vector{Int}(undef, 15 * length(obs))
     hc = Vector{Int}(undef, 15 * length(obs))
     let p = 0
@@ -260,13 +260,11 @@ function bleachng_model(; T = Float64, backend = nothing)
     bl(name, xv, out::Ptr{Float64}) = ccall(_natfn(L, name, xv), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
         no, _natptr(idx), _natptr(par), _natptr(w), _natptr(z), _natptr(xv), out)
-    bl(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(L, name, xv), Cint,
-        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ref{Float64}),
-        no, _natptr(idx), _natptr(par), _natptr(w), _natptr(z), _natptr(xv), out)
-    f = xv -> (o = Ref(0.0); _natcheck(bl(:exn_bleachng_obj, xv, o), :exn_bleachng_obj); o[])
+    obuf_bl = zeros(Float64, 1)
+    f = xv -> (_natcheck(bl(:exn_bleachng_obj, xv, pointer(obuf_bl)), :exn_bleachng_obj); obuf_bl[1])
     grad! = (g, xv) -> (fill!(g, zero(eltype(g))); _natcheck(bl(:exn_bleachng_grad, xv, _natptr(g)), :exn_bleachng_grad); g)
     hess! = (vals, xv) -> (_natcheck(bl(:exn_bleachng_hess, xv, _natptr(vals)), :exn_bleachng_hess); vals)
-    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(L, Hv, idx, hbuf, v, 5))
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hb = _scratch!(hbuf, nhbuf); hess!(hb, xv); _nat_blockhv!(L, Hv, idx, hb, v, 5))
     c = ExaModels.ExaCore(T; backend)
     c, x = ExaModels.add_var(c, n; start = P.x0, lvar = P.lvar, uvar = P.uvar)
     if !isempty(lins)

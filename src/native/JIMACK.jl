@@ -281,7 +281,8 @@ function jimack_model(; T = Float64, backend = nothing,
     idx = A(Int32[e.idx[t] for t in 1:24, e in els])
     g1 = A(Float64[e.g1[t] for t in 1:24, e in els]); g2 = A(Float64[e.g2[t] for t in 1:24, e in els])
     c1 = A(Float64[e.c1[t] for t in 1:3, e in els]); c2 = A(Float64[e.c2[t] for t in 1:3, e in els])
-    hbuf = A(zeros(T, 300 * ne))
+    nhbuf = 300 * ne
+    hbuf = Ref(A(zeros(T, 0)))
 
     # One 24 x 24 lower-triangle block per element, duplicates summed by the consumer.
     hr = Vector{Int}(undef, 300 * ne)
@@ -297,14 +298,11 @@ function jimack_model(; T = Float64, backend = nothing,
     jim(name, xv, out::Ptr{Float64}) = ccall(_natfn(L, name, xv), Cint,
         (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Float64, Ptr{Float64}, Ptr{Float64}),
         ne, _natptr(idx), _natptr(g1), _natptr(g2), _natptr(c1), _natptr(c2), Float64(scale), _natptr(xv), out)
-    jim(name, xv, out::Base.RefValue{Float64}) = ccall(_natfn(L, name, xv), Cint,
-        (Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Float64, Ptr{Float64}, Ref{Float64}),
-        ne, _natptr(idx), _natptr(g1), _natptr(g2), _natptr(c1), _natptr(c2), Float64(scale), _natptr(xv), out)
-
-    f = xv -> (o = Ref(0.0); _natcheck(jim(:exn_jimack_obj, xv, o), :exn_jimack_obj); o[])
+    obuf_jim = zeros(Float64, 1)
+    f = xv -> (_natcheck(jim(:exn_jimack_obj, xv, pointer(obuf_jim)), :exn_jimack_obj); obuf_jim[1])
     grad! = (gv, xv) -> (fill!(gv, zero(eltype(gv))); _natcheck(jim(:exn_jimack_grad, xv, _natptr(gv)), :exn_jimack_grad); gv)
     hess! = (vals, xv) -> (_natcheck(jim(:exn_jimack_hess, xv, _natptr(vals)), :exn_jimack_hess); vals)
-    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hess!(hbuf, xv); _nat_blockhv!(L, Hv, idx, hbuf, v, 24))
+    hvp! = (Hv, xv, v) -> (fill!(Hv, zero(eltype(Hv))); hb = _scratch!(hbuf, nhbuf); hess!(hb, xv); _nat_blockhv!(L, Hv, idx, hb, v, 24))
 
     c = ExaModels.ExaCore(T; backend)
     c, _ = ExaModels.add_var(c, nvar; start = P.x0, lvar = P.lvar, uvar = P.uvar)
