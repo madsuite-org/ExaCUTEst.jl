@@ -124,8 +124,9 @@ jobs:
       - uses: julia-actions/setup-julia@v2
         with:
           version: "1"
-      - name: Instantiate test/gpu
-        run: julia --project=test/gpu -e 'using Pkg; Pkg.instantiate()'
+      # From the root: test/gpu is a workspace member, and the root's [sources] apply.
+      - name: Instantiate the workspace
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
       - name: native_gpu_verify
         run: julia --project=. test/native_gpu_verify.jl
 
