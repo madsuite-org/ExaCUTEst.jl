@@ -7,7 +7,7 @@
 # constructor rename.
 module ExaCUTEst
 
-using Artifacts, LazyArtifacts
+using Artifacts
 using ExaModels
 using ExaModelsSIF
 using NLPModels
@@ -15,7 +15,7 @@ using PrecompileTools: @compile_workload
 using Preferences: @load_preference, @set_preferences!
 import JSON
 import SpecialFunctions
-import ForwardDiff
+import Libdl
 
 # Problems whose element/group functions are external Fortran: the decoder
 # cannot translate them, so each has a native implementation in src/native/.
@@ -58,6 +58,7 @@ const _EXTERNAL_FORTRAN = String[
 
 include("collection.jl")
 include("classification.jl")
+include("natives_lib.jl")
 include("native.jl")
 include("model.jl")
 include("precompile.jl")
@@ -74,11 +75,11 @@ export ExaCUTEstModel,
     is_truly_unconstrained,
     external_fortran_problems,
     native_problems,
-    ba_residual,
     ba_oracle_model,
     sif_variable_names,
     sif_constraint_names,
     row_linearity,
-    set_precompile
+    set_precompile,
+    set_natives_path
 
 end # module

@@ -1,13 +1,18 @@
-# SIF problem collections. Same artifacts CUTEst.jl v1.4.0 declares, so
-# ExaCUTEst reads exactly the problem files the Fortran reference reads --
-# without depending on CUTEst.jl or on a Fortran toolchain.
-[sifcollection]
-git-tree-sha1 = "1fa01d4c3b344b8cd32b8ef78c0abeac9bb9cce2"
+[exacutest_natives]
+git-tree-sha1 = "1e6ca4594a87da858b25944e7b887ea0486caeb9"
 lazy = true
 
-    [[sifcollection.download]]
-    sha256 = "ed40196167b6cd07a0f37c3d7238d14c2dd3450582f83ad7e8d36318db08c7d4"
-    url = "https://github.com/ralna/SIF/releases/download/v2026.6.14/sifcollection-2026.6.14.tar.gz"
+    [[exacutest_natives.download]]
+    sha256 = "4d34679af28842295d755b8e125d39c681936750bef0488520db008c31138800"
+    url = "https://github.com/madsuite-org/ExaCUTEst.jl/releases/download/natives-v1/exacutest_natives-linux-x86_64.tar.gz"
+
+[exacutest_natives_cuda]
+git-tree-sha1 = "ad52a311278e313cbdad3d2afc72dee122911d02"
+lazy = true
+
+    [[exacutest_natives_cuda.download]]
+    sha256 = "c9667537586a3a3def29dd80505354329a36274316b1bb4983d0bb674819d9b8"
+    url = "https://github.com/madsuite-org/ExaCUTEst.jl/releases/download/natives-v1/exacutest_natives-linux-x86_64-cuda.tar.gz"
 
 [maros-meszaros]
 git-tree-sha1 = "8be9528187cd8b76df8791670a1160e8c232edcd"
@@ -24,3 +29,11 @@ lazy = true
     [[netlib-lp.download]]
     sha256 = "92b1cf7d972657a8755234890fe38b2afc3683364fcdd6824e13162b1a5e4eb8"
     url = "https://github.com/ralna/netlib-lp/archive/refs/tags/v2026.6.2.tar.gz"
+
+[sifcollection]
+git-tree-sha1 = "1fa01d4c3b344b8cd32b8ef78c0abeac9bb9cce2"
+lazy = true
+
+    [[sifcollection.download]]
+    sha256 = "ed40196167b6cd07a0f37c3d7238d14c2dd3450582f83ad7e8d36318db08c7d4"
+    url = "https://github.com/ralna/SIF/releases/download/v2026.6.14/sifcollection-2026.6.14.tar.gz"

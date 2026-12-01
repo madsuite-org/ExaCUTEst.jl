@@ -22,7 +22,9 @@ as an `ExaModel`. `name` may also be a path to a `.SIF` file.
   `ExaCUTEstModel("READING4", "-param", "N=100")`.
 
 # Keyword arguments
-- `T`: element type (`Float64` default; `Float32` and `BigFloat` work).
+- `T`: element type (`Float64` default; `Float32` and `BigFloat` work for
+  decoded problems, while the native models of external-Fortran problems
+  evaluate in `Float64` only).
 - `backend`: an ExaModels/KernelAbstractions backend, e.g. `CUDABackend()`, to
   build the model on a GPU. This is the capability CUTEst.jl cannot offer: the
   problem becomes a SIMD-abstracted ExaModel rather than Fortran callbacks.
@@ -36,7 +38,7 @@ as an `ExaModel`. `name` may also be a path to a `.SIF` file.
   builder for a problem in [`native_problems`](@ref).
 
 Problems whose SIF file appends external Fortran are built from their native
-Julia implementations (see [`external_fortran_problems`](@ref)). Such a
+implementations (see [`external_fortran_problems`](@ref)). Such a
 problem with `\$-PARAMETER` overrides, or a SIF file outside the collection
 that appends external Fortran, raises `ExaModelsSIF.ExternalFortranError`.
 

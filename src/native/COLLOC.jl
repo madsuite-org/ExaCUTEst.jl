@@ -1,183 +1,49 @@
-# CAR2 / ORBIT2: a generic Julia port of the `COLLOC` external Fortran.
+# CAR2 and ORBIT2.
 #
-# WHAT THE FORTRAN IS. Both SIF files append the SAME driver routine,
-# `DOUBLE PRECISION FUNCTION COLLOC(...)`, differing only in how many states
-# (NX), controls (NU) and extra parameters it carries. COLLOC is one row of a
-# Hermite-type collocation discretization of
+# Both SIF files append the same external Fortran, `COLLOC`: one row of a
+# Hermite-type collocation discretization of dX/dT = Q * FSYS(X, U, T) over an
+# interval [T, T1], i.e. the defect of equation ID at the interval midpoint.
+# Only FSYS differs: CAR2 (NX = 4, NU = 2) is a point mass with linear friction
+# COEFRI, ORBIT2 (NX = 6, NU = 3) a low-thrust orbit transfer under
+# inverse-square gravity with linearly decreasing mass.
 #
-#     dX/dT = F(X, U, Q, T)
+# The non-external part (linear objective, SQR/PROD elements, linear terms,
+# constants) stays ordinary ExaModels SIMD expressions. The COLLOC terms are
+# filled by one `ExaModels.add_eval` whose values, Jacobian and Hessian come
+# from the native library (`exn_colloc_*`, csrc/). `add_eval` fills rows that
+# already exist, so the constraint rows keep SIF declaration order;
+# `ExaModels.constraint(core, ::VectorNonlinearOracle)` would append them.
+# `test/native_verify.jl` compares both models against the Fortran.
 #
-# over one time interval [T, T1], where X is the state at T, XP the state at
-# T1, U the (interval-constant) control and Q a free scalar -- here the total
-# manoeuvre time, which is why the whole right-hand side is multiplied by it.
-# Writing TOR = T1 - T, C1 = TOR/8, C2 = 3/(2 TOR):
+# Two properties of the reference matter when comparing against it.
 #
-#     F  = FSYS(X,  U, T,  Q)          # slope at the left end
-#     FP = FSYS(XP, U, T1, Q)          # slope at the right end
-#     XC(j)     = (X(j) + XP(j))/2 + C1 (F(j) - FP(j))      # midpoint state
-#     FCPRED(j) = C2 (XP(j) - X(j)) - (F(j) + FP(j))/4      # predicted midpoint slope
-#     FC = FSYS(XC, U, (T + T1)/2, Q)  # actual slope at the midpoint
-#     COLLOC = FCPRED(ID) - FC(ID)
+# 1. The SIF supplies no second derivatives for the COLLOC element, so CUTEst's
+#    Hessian omits them. `element_hessian = true` (the default) gives the true
+#    Hessian; `element_hessian = false` drops the COLLOC part and reproduces
+#    CUTEst's Hessian.
 #
-# i.e. the defect of the ID-th equation at the interval midpoint; the SIF makes
-# one element, and one equality row, per (interval, ID) pair.
-#
-# Only `FSYS` differs between the two problems, so it is the port's one
-# parameter:
-#
-#   * CAR2 (NX=4, NU=2): a point mass on a plane with linear friction,
-#     F = Q*(x3, x4, u1 - f x3, u2 - f x4). The friction coefficient `f`
-#     arrives as the element parameter COEFRI, so it is read from the decode
-#     rather than hardcoded and a `-param COEFRI=` variant still works.
-#   * ORBIT2 (NX=6, NU=3): low-thrust orbit transfer. Position/velocity split,
-#     inverse-square gravity through r = (x1²+x2²+x3²)^1.5, and a mass that
-#     burns off linearly, M = 1 - HM T Q. Its four scaling constants are
-#     computed INSIDE the Fortran, not taken from the SIF data, so they are
-#     recomputed here in exactly the Fortran's association order (the SIF
-#     happens to define HG/HV/HF/HM too, in a different order of operations --
-#     the element function uses its own, so that is what is ported).
-#
-# THE SHAPE: a generic Julia function behind an ExaModels ORACLE, because the
-# routine depends on the VARIABLES and is deep. One ORBIT2 row with ID in 4..6
-# is three FSYS evaluations, two of them through a `^1.5`, plus the midpoint
-# state: about 75 elementary operations. An ExaModels expression nests one type
-# parameter per operation, and a chain this long does not finish compiling --
-# `src/native/BA.jl` hits the same wall at ~30 operations. CAR2 is shallower
-# and is still a plain function: the two problems share one Fortran routine, so
-# they share one implementation.
-#
-# Derivatives come from ForwardDiff over `colloc`. The Fortran's hand-coded
-# DX/DXP/DU/DQ chain-rule block and FSYS's DFDX/DFDU/DFDQ arrays are NOT
-# ported: a transcribed derivative is a second thing to keep correct, and it
-# goes wrong in digits a casual comparison does not reach.
-#
-# THREE THINGS ABOUT THE REFERENCE, all measured, all worth knowing before
-# comparing against CUTEst.
-#
-# 1. CUTEST'S HESSIAN FOR THESE PROBLEMS IS ZERO ON THE COLLOC ELEMENTS. The
-#    SIF's `Ktyp` INDIVIDUALS block gives `F`, an `A F` alternative and one
-#    `G` line per elemental variable -- and no `H` lines at all. SIFdecode
-#    therefore takes the element's second derivatives to be zero, which the
-#    classification string says out loud: `LOR1-RN-V-V`, whose fourth
-#    character `1` means only first derivatives are provided. Measured on
-#    CAR2: CUTEst's Lagrangian Hessian has 1998 nonzeros, exactly the `2 w`
-#    diagonal of the 999 control pairs in the SQR elements, and nothing else.
-#    AD over `colloc` gives the TRUE Hessian instead (9995 nonzeros on CAR2),
-#    and `element_hessian = true` is the DEFAULT, for consistency across the
-#    family rather than by preference. Exactly five problems in the collection
-#    carry a `1` in that position -- BLEACHNG, CAR2, ORBIT2, SARO, SAROMM, all
-#    five external-Fortran (grep `CLASSF.DB` inside the collection artifact) --
-#    and `src/native/SARO.jl` passes `hess!` to its oracle unconditionally,
-#    with no knob, against an equally empty reference. A deliberately
-#    incomplete Hessian here would make two problems in that set of five
-#    disagree with two others.
-#    `element_hessian = false` reproduces CUTEst's Hessian exactly. Its use is
-#    diagnostic: it isolates the second derivatives, so that a comparison
-#    against the reference distinguishes "the Hessian differs, as declared"
-#    from "something else differs too".
-#    The true Hessian is adjudicated against the REFERENCE rather than against
-#    our own Jacobian, which would only be self-consistency: CUTEst's first
-#    derivatives are sound and only its `H` is missing, so a central difference
-#    of the reference's own Lagrangian gradient `J_ref(x)'y` is an independent
-#    check. See note 3.
-#
-# 2. THE REFERENCE KEEPS 11 SIGNIFICANT DIGITS OF THE INTERVAL ENDPOINTS, AND
-#    C2 AMPLIFIES THAT. The time nodes are `T(i) = (i-1)/(M-1)` and reach the
-#    element function as the parameters TN/TN1. SIFdecode writes element
-#    parameters out in a D-format, and the copies the compiled Fortran reads
-#    carry 11 significant decimal digits. `TOR = TN1 - TN` is a cancelling
-#    subtraction of two numbers up to 1000x larger, so that truncation becomes
-#    a relative error of up to ~9e-9 in `C2 = 3/(2 TOR)` -- and C2 is the
-#    largest Jacobian entry in either problem.
-#    Measured, not inferred: for a CAR2 ID=1 row the Fortran's derivative
-#    w.r.t. X(1) is exactly -C2, so TOR is recoverable from CUTEst's own
-#    Jacobian. Over all 999 such rows, the recovered TOR equals
-#    `round(TN1, sigdigits = 11) - round(TN, sigdigits = 11)` with relative
-#    error 0.0, and differs from exact SIF arithmetic by up to 8.99e-9;
-#    9, 10, 12 and 13 significant digits all fail. With TN/TN1 so rounded,
-#    `colloc` reproduces the Fortran's value for every one of CAR2's 3996 and
-#    ORBIT2's 1794 rows at relative error 0.0, at x0 and at a perturbed point.
-#    So the ~1e-8 gap is the reference's stored precision and nothing else.
-#    `ref_param_rounding = true` reproduces it. The default is `false`: the
-#    full-precision values are what the SIF says, and rounding element
-#    parameters to SIFdecode's output format is a decision for ExaModelsSIF to
-#    take for the whole collection, not a fudge inside one port.
-#    The same truncation shows up once more, outside this port's reach: with
-#    `ref_param_rounding = true` CAR2 agrees with the Fortran on every row at
-#    relative error 0.0, and ORBIT2 agrees on all 1794 COLLOC rows at 0.0 but
-#    keeps 2.7e-11 on row L1, whose group CONSTANT is the SIF-computed
-#    RFRF = (RF/R0)^2 -- the reference's copy of that constant is likewise
-#    truncated (-0.030905307000000 against -0.030905307028187). That row has
-#    no external Fortran in it at all; it is the decoder's, not the port's.
-#
-# 3. THE TRUE HESSIAN CHECKS OUT AGAINST THE REFERENCE'S FIRST DERIVATIVES.
-#    Comparing `H v` with `(J_ref(x + h v)'y - J_ref(x - h v)'y) / 2h`, where
-#    nothing of ours enters the right-hand side: the worst relative difference
-#    over x0 and a perturbed point is 4.5e-8 for CAR2 and 3.5e-8 for ORBIT2 at
-#    h = 1e-5. Shrinking h makes it WORSE -- ~3e-7 at 1e-6, ~4e-6 at 1e-7 --
-#    which is the round-off branch of a central difference (cancellation grows
-#    as eps/h while truncation falls as h^2), i.e. the difference quotient is
-#    the inaccurate side of that comparison, not the analytic Hessian. A wrong
-#    Hessian would instead sit at a fixed relative error independent of h.
-#
-# PRECISION, and one limit that is ExaModels' rather than the port's. `colloc`
-# is generic: evaluated directly it gives the same number in Float64, Float32
-# and BigFloat (Float64 agrees with BigFloat to ~1e-16 relative on every
-# equation index of both problems). Through the oracle, though, ExaModels'
-# `EvalIndexCache` allocates its callback buffers as plain `Float64`, so a
-# `T = BigFloat` model still round-trips every oracle result through double
-# precision. The port is not what caps that.
-#
-# ASSEMBLY, and why it is an `add_eval` and not a `VectorNonlinearOracle`.
-# Neither problem is external all the way through: besides the K rows (one
-# COLLOC element each) there is a linear objective `Q`, the control-magnitude
-# rows `|U|² <= 1`, and in ORBIT2 three terminal rows built from SQR/PROD
-# elements. Those parts are ordinary SIF and stay ordinary ExaModels SIMD
-# expressions. The constraint rows must stay in SIF declaration order, because
-# `sif_constraint_names` reports that order from an independent decode -- and
-# `ExaModels.constraint(core, ::VectorNonlinearOracle)` APPENDS its rows after
-# all SIMD rows, which would silently permute them. `ExaModels.add_eval` fills
-# rows that already exist, so the K rows keep their declared positions and the
-# port contributes only the COLLOC term.
+# 2. SIFdecode stores the interval endpoints TN/TN1 with 11 significant digits,
+#    and `TOR = TN1 - TN` cancels, so the reference's row values differ from the
+#    exact SIF values by up to about 1e-8. `ref_param_rounding = true` rounds
+#    TN/TN1 the same way and reproduces the Fortran's row values to rounding.
 
-# --------------------------------------------------------------------- FSYS
+# ------------------------------------------------------- FSYS parameters
 
 """
     CarODE(fric)
 
-CAR2's `FSYS`: a point mass on a plane under a driving force `u` and linear
-friction, in rescaled time, so the whole field is multiplied by the free time
-`q`. State `(x1, x2)` is position, `(x3, x4)` velocity. No explicit time
-dependence. Callable as `sys(x, u, t, q)`, returning the four slopes.
+Parameters of CAR2's FSYS: the friction coefficient `fric` (the element
+parameter COEFRI).
 """
 struct CarODE{R<:Real}
     fric::R
 end
 
-@inline function (s::CarODE)(x::NTuple{4,Any}, u::NTuple{2,Any}, t, q)
-    return (q * x[3],
-            q * x[4],
-            q * (u[1] - s.fric * x[3]),
-            q * (u[2] - s.fric * x[4]))
-end
-
 """
     OrbitODE(hm, hv, hg, hf, p32)
 
-ORBIT2's `FSYS`: a spacecraft under inverse-square gravity and a thrust `u`,
-in rescaled time, with the propellant mass burning off linearly. State
-`(x1, x2, x3)` is position, `(x4, x5, x6)` velocity;
-
-    M = 1 - hm t q,   S = x1² + x2² + x3²,   R = S^p32
-
-    F = q * (hv x4, hv x5, hv x6,
-             -hg x1 / R - hf u1 / M,
-             -hg x2 / R - hf u2 / M,
-             -hg x3 / R - hf u3 / M)
-
-`p32` is 1.5 held as a plain `Real` rather than a literal, so `S^p32` keeps
-the working precision under `Float32`/`BigFloat` and still takes ForwardDiff's
-power rule (an exponent promoted to a `Dual` would route through `exp∘log`).
+Parameters of ORBIT2's FSYS: the mass, velocity, gravity and thrust scalings
+and the exponent 1.5 of the gravity term.
 """
 struct OrbitODE{R<:Real}
     hm::R
@@ -211,51 +77,6 @@ function orbit2_ode(::Type{T} = Float64) where {T}
     return OrbitODE(hm, hv, hg, hf, T(3) / T(2))
 end
 
-@inline function (s::OrbitODE)(x::NTuple{6,Any}, u::NTuple{3,Any}, t, q)
-    mt = s.hm * t * q
-    m = one(mt) - mt
-    ss = x[1] * x[1] + x[2] * x[2] + x[3] * x[3]
-    r = ss^s.p32
-    return (s.hv * q * x[4],
-            s.hv * q * x[5],
-            s.hv * q * x[6],
-            q * (-s.hg * x[1] / r - s.hf * u[1] / m),
-            q * (-s.hg * x[2] / r - s.hf * u[2] / m),
-            q * (-s.hg * x[3] / r - s.hf * u[3] / m))
-end
-
-# ------------------------------------------------------------------- COLLOC
-
-"""
-    colloc(sys, x, xp, u, q, t, t1, id) -> value
-
-The value of the external `COLLOC`: the defect of equation `id` of
-`dX/dT = sys(X, U, T, Q)` at the midpoint of `[t, t1]`, given the state `x` at
-`t` and `xp` at `t1`.
-
-`x`, `xp` and `u` are tuples; `id` is a build-time index into them, so there is
-no branch on a traced value. Generic in the element type -- it evaluates on
-`Float64`, on `ForwardDiff.Dual` for derivatives, and on `BigFloat` -- and
-allocation-free.
-
-Returns the VALUE only. The Fortran's `DERIV = .TRUE.` branch, which fills
-`GX*/GXP*/GU*/GQ*` from `FSYS`'s hand-coded Jacobians, is deliberately not
-ported; AD over this function supplies those.
-"""
-@inline function colloc(sys, x::NTuple{NX,Any}, xp::NTuple{NX,Any},
-                        u::NTuple{NU,Any}, q, t, t1, id::Int) where {NX,NU}
-    tor = t1 - t
-    c1 = tor / 8                         # EIGHTH * TOR
-    c2 = oftype(tor, 3) / (tor + tor)    # ONEPT5 / TOR
-    tc = (t1 + t) / 2                    # HALF * ( T1 + T )
-    f = sys(x, u, t, q)
-    fp = sys(xp, u, t1, q)
-    xc = ntuple(j -> (x[j] + xp[j]) / 2 + c1 * (f[j] - fp[j]), Val(NX))
-    fc = sys(xc, u, tc, q)
-    fcpred = c2 * (xp[id] - x[id]) - (f[id] + fp[id]) / 4
-    return fcpred - fc[id]
-end
-
 # ------------------------------------------------- one SIF element instance
 
 """
@@ -278,9 +99,6 @@ struct CollocElem{NX,NU,R<:Real}
     w::R
 end
 
-"Number of variables one element touches."
-@inline collocnv(::CollocElem{NX,NU}) where {NX,NU} = 2 * NX + NU + 1
-
 "The global index of this element's `k`-th local variable slot."
 @inline function collocvar(e::CollocElem{NX,NU}, k::Int) where {NX,NU}
     k <= NX && return e.xi[k]
@@ -289,50 +107,7 @@ end
     return e.qv
 end
 
-"""
-    CollocRowFun(sys, e)
-
-`z -> colloc(...)` on the element's own `2*NX + NU + 1` variables, as a
-callable struct rather than a closure: every element of a problem then shares
-one concrete type, so a single `ForwardDiff` config (and hence one AD tag)
-serves them all.
-"""
-struct CollocRowFun{S,E<:CollocElem}
-    sys::S
-    e::E
-end
-
-@inline function (f::CollocRowFun{S,CollocElem{NX,NU,R}})(z) where {S,NX,NU,R}
-    e = f.e
-    x = ntuple(k -> z[k], Val(NX))
-    xp = ntuple(k -> z[NX+k], Val(NX))
-    u = ntuple(k -> z[2NX+k], Val(NU))
-    return colloc(f.sys, x, xp, u, z[2NX+NU+1], e.t, e.t1, e.id)
-end
-
-"""
-    collocgather!(z, x, e)
-
-Gather element `e`'s variables out of the full variable vector into `z`.
-
-`k` runs over the element's local variable SLOTS, not over an axis of either
-array: slot `k` reads `x[collocvar(e, k)]`, and those indices come from the
-SIF decode as absolute 1-based positions. `require_one_based_indexing` makes
-that assumption fail loudly on an offset `x` instead of silently reading the
-wrong variables.
-"""
-@inline function collocgather!(z, x, e::CollocElem)
-    Base.require_one_based_indexing(z, x)
-    for k in 1:collocnv(e)
-        z[k] = x[collocvar(e, k)]
-    end
-    return z
-end
-
 # ------------------------------------------------------------------ assembly
-#
-# Everything below is wiring. The mathematics is entirely in `colloc` and the
-# two FSYS structs, and every derivative is AD over `CollocRowFun`.
 
 """
     _colloc_par(v, ref_rounding)
@@ -532,98 +307,62 @@ end
 Build a `COLLOC`-family problem: the non-external part (linear objective,
 SQR/PROD elements, linear terms, constants, group scales) as ordinary
 ExaModels SIMD expressions in SIF declaration order, and the `Ktyp` elements
-as one `ExaModels.add_eval` oracle over `colloc`.
+as one `ExaModels.add_eval` evaluated by the native library.
 
 `sysfor` receives the `COEFRI` element parameters found in the decode (empty
 if the element type has none) and returns the FSYS to use, so a problem whose
 right-hand side carries a SIF `\$-PARAMETER` reads it from the data instead of
 hardcoding it.
 
-`element_hessian = true`, the default, gives the TRUE Hessian by AD over the
-ported value. It is the mathematically right one and it does NOT match the
-reference, which has no COLLOC second derivatives at all.
-`element_hessian = false` drops them to match -- what the SIF declares and
-what SIFdecode, and so CUTEst, evaluates. See the header, note 1.
+`element_hessian = true`, the default, includes the COLLOC second
+derivatives; `false` drops them, matching CUTEst (header, note 1).
+`ref_param_rounding = true` rounds TN/TN1 as the reference does (header,
+note 2). `T` must be `Float64`.
 
-`ref_param_rounding = true` rounds the interval endpoints TN/TN1 to the 11
-significant digits the reference's copies carry, which makes every row value
-agree with the compiled Fortran bit for bit. The default `false` uses the
-SIF's exact values; see the header for the measurement.
-
-Refuses anything in the decode it is not prepared to reproduce exactly -- a
+Refuses anything in the decode it is not prepared to reproduce exactly: a
 group type, an unexpected element type, an objective element, internal
-variables, a QUADRATIC section, a variable scale -- rather than quietly
-dropping it.
+variables, a QUADRATIC section, a variable scale.
 """
 function colloc_model(name::AbstractString, sysfor, ::Val{NX}, ::Val{NU};
                       T = Float64, backend = nothing, element_hessian::Bool = true,
                       ref_param_rounding::Bool = false,
                       kwargs...) where {NX,NU}
-    # The oracle's callbacks run on the CPU, so a backend is refused rather
-    # than ignored: accepting one would misreport the model as living on the
-    # device. `colloc` itself is allocation- and branch-free and so GPU-safe.
-    backend === nothing || error(
-        "$name: colloc_model does not take a backend -- the COLLOC oracle's " *
-        "callbacks run on the CPU. `colloc` itself is GPU-safe.")
+    L = _loader()
+    T === Float64 || error("$name: the native library evaluates in Float64")
     D = _colloc_decode(name, sysfor, Val(NX), Val(NU); T, ref_param_rounding,
                        kwargs...)
     (; elems, nv) = D
     sys = D.sys
     c, x, con = _colloc_simd_core(T, backend, D)
 
-    # --- the external part, as an oracle over `colloc`
+    # --- the external part, evaluated by the native library
     nel = length(elems)
-    zbuf = Vector{T}(undef, nv)
-    gbuf = Vector{T}(undef, nv)
-    hbuf = Matrix{T}(undef, nv, nv)
-    # One config per model, shared by every element: CollocRowFun is a struct,
-    # so all the elements' functions have the same type and so the same AD tag.
-    gcfg = ForwardDiff.GradientConfig(CollocRowFun(sys, elems[1]), zbuf,
-                                      ForwardDiff.Chunk{nv}())
-    hcfg = element_hessian ?
-        ForwardDiff.HessianConfig(CollocRowFun(sys, elems[1]), zbuf,
-                                  ForwardDiff.Chunk{nv}()) : nothing
+    A(v) = ExaModels.convert_array(v, backend)
+    sysid, sp = sys isa CarODE ? (Cint(1), Float64[sys.fric]) :
+                sys isa OrbitODE ? (Cint(2), Float64[sys.hm, sys.hv, sys.hg, sys.hf, sys.p32]) :
+                error("$name: no native COLLOC system for $(typeof(sys))")
+    dsp = A(sp)
+    idx = A(Int32[collocvar(e, k) for k in 1:nv, e in elems])
+    tt = A(Float64[e.t for e in elems]); t1 = A(Float64[e.t1 for e in elems])
+    eid = A(Int32[e.id for e in elems]); erow = A(Int32[e.row for e in elems]); ew = A(Float64[e.w for e in elems])
+    cl(fn, xv, out) = ccall(_natfn(L, fn, xv), Cint,
+        (Cint, Ptr{Float64}, Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Int32}, Ptr{Int32}, Ptr{Float64},
+         Ptr{Float64}, Ptr{Float64}),
+        sysid, _natptr(dsp), nel, _natptr(idx), _natptr(tt), _natptr(t1), _natptr(eid), _natptr(erow), _natptr(ew),
+        _natptr(xv), _natptr(out))
 
-    f! = (res, xv) -> begin
-        Base.require_one_based_indexing(res)
-        fill!(res, zero(eltype(res)))
-        for e in elems
-            collocgather!(zbuf, xv, e)
-            res[e.row] += e.w * CollocRowFun(sys, e)(zbuf)
-        end
+    f! = _dense_out((res, xv) -> (fill!(res, zero(eltype(res))); _natcheck(cl(:exn_colloc_cons, xv, res), :exn_colloc_cons); nothing))
+    jac! = _dense_out((vals, xv) -> (_natcheck(cl(:exn_colloc_jac, xv, vals), :exn_colloc_jac); nothing))
+    hess! = _dense_out((vals, xv, y) -> begin
+        rc = ccall(_natfn(L, :exn_colloc_hess, xv), Cint,
+            (Cint, Ptr{Float64}, Int64, Ptr{Int32}, Ptr{Float64}, Ptr{Float64}, Ptr{Int32}, Ptr{Int32}, Ptr{Float64},
+             Ptr{Float64}, Ptr{Float64}, Ptr{Float64}),
+            sysid, _natptr(dsp), nel, _natptr(idx), _natptr(tt), _natptr(t1), _natptr(eid), _natptr(erow), _natptr(ew),
+            _natptr(xv), _natptr(y), _natptr(vals))
+        _natcheck(rc, :exn_colloc_hess)
         nothing
-    end
-    jac! = (vals, xv) -> begin
-        Base.require_one_based_indexing(vals)
-        p = 0
-        for e in elems
-            collocgather!(zbuf, xv, e)
-            ForwardDiff.gradient!(gbuf, CollocRowFun(sys, e), zbuf, gcfg)
-            for k in 1:nv
-                vals[p+k] = e.w * gbuf[k]
-            end
-            p += nv
-        end
-        nothing
-    end
-    hess! = (vals, xv, y) -> begin
-        Base.require_one_based_indexing(vals)
-        p = 0
-        for e in elems
-            collocgather!(zbuf, xv, e)
-            ForwardDiff.hessian!(hbuf, CollocRowFun(sys, e), zbuf, hcfg)
-            wy = e.w * y[e.row]
-            for a in 1:nv, b in 1:a
-                p += 1
-                vals[p] = wy * hbuf[a, b]
-            end
-        end
-        nothing
-    end
+    end)
 
-    # Lower triangle of each element's dense nv x nv block. Pairs repeat
-    # across elements (Q sits in every one); ExaModels sums coordinate
-    # duplicates, and its hprod walks the entries additively.
     hstruct! = (rows, cols) -> begin
         for e in elems, a in 1:nv, b in 1:a
             i, j = collocvar(e, a), collocvar(e, b)
@@ -645,15 +384,14 @@ function colloc_model(name::AbstractString, sysfor, ::Val{NX}, ::Val{NU};
         hess_structure! = element_hessian ? hstruct! : nothing,
         adapt = Val(false))
 
-    return ExaModels.ExaModel(c)
+    return _finish_native(c)
 end
 
 """
     car2_model(; T = Float64, backend = nothing, kwargs...) -> ExaModel
 
-CAR2 -- minimum-time traverse of a point mass with friction -- with its
-external `COLLOC` supplied by [`colloc`](@ref) and `CarODE` instead of by
-compiled Fortran. `element_hessian` and `ref_param_rounding` are described
+CAR2, the minimum-time traverse of a point mass with friction, with its
+external `COLLOC` evaluated by the native library. `element_hessian` and `ref_param_rounding` are described
 under [`colloc_model`](@ref); any other `kwargs` go to
 `ExaModelsSIF.sif_decode`.
 """
@@ -664,9 +402,8 @@ car2_model(; T = Float64, backend = nothing, kwargs...) =
 """
     orbit2_model(; T = Float64, backend = nothing, kwargs...) -> ExaModel
 
-ORBIT2 -- minimum-time low-thrust orbit transfer -- with its external
-`COLLOC` supplied by [`colloc`](@ref) and [`orbit2_ode`](@ref) instead of by
-compiled Fortran. `element_hessian` and `ref_param_rounding` are described
+ORBIT2, the minimum-time low-thrust orbit transfer, with its external
+`COLLOC` evaluated by the native library. `element_hessian` and `ref_param_rounding` are described
 under [`colloc_model`](@ref); any other `kwargs` go to
 `ExaModelsSIF.sif_decode`.
 """

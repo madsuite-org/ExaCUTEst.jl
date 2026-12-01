@@ -29,6 +29,13 @@ jobs:
       # the system gfortran.
       - name: Install gfortran
         run: command -v gfortran || (sudo apt-get update && sudo apt-get install -y gfortran)
+      # The native models call the library built from csrc/. The tests use a
+      # build of this commit's csrc/ rather than the released artifact.
+      - name: Build the native library
+        run: |
+          cmake -S csrc -B csrc-build -DCMAKE_BUILD_TYPE=Release -DEXN_GPU=OFF
+          cmake --build csrc-build -j 4
+          echo "EXACUTEST_NATIVES_PATH=$PWD/csrc-build/libexacutest_natives.so" >> "$GITHUB_ENV"
       - uses: julia-actions/setup-julia@v2
         with:
           version: ${{ matrix.version }}
@@ -45,8 +52,8 @@ jobs:
           julia --color=yes -e '
             using Pkg
             Pkg.activate(; temp = true)
-            Pkg.add(url = "https://github.com/madsuite-org/ExaModels.jl", rev = "cb86c81b29780b64617a8ae17f0093c18898c1e1")
-            Pkg.add(url = "https://github.com/madsuite-org/ExaModelsSIF.jl", rev = "9cae00d588ddd60db80606058830b2fe63864f00")
+            Pkg.add(url = "https://github.com/madsuite-org/ExaModels.jl", rev = "79e8e2fab49e786b742e1ad212c39258d6440720")
+            Pkg.add(url = "https://github.com/madsuite-org/ExaModelsSIF.jl", rev = "core-builder")
             Pkg.develop(path = ".")
             Pkg.test("ExaCUTEst")'
       - uses: julia-actions/julia-processcoverage@v1

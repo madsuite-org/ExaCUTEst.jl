@@ -1,0 +1,170 @@
+# The compiled library of the native models' external Fortran (csrc/), versioned on its own
+# by csrc/VERSION. Built for the host and for CUDA (PTX only, so one build serves every NVIDIA
+# GPU from Volta on), smoke-tested, and tested with the package on the CPU and on a GPU. On
+# master, a csrc/VERSION that has no release yet is released as natives-v<VERSION>. Pinning a
+# release in Artifacts.toml is a separate, manual step: julia csrc/pin_artifacts.jl natives-vN
+name: Natives
+
+on:
+  push:
+    branches: [master]
+    paths: ["csrc/**", ".github/workflows/Natives.yml"]
+  pull_request:
+    paths: ["csrc/**", ".github/workflows/Natives.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+
+jobs:
+  # A pull request that changes csrc/ must bump csrc/VERSION, so that a released version
+  # always names one source.
+  version:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: csrc/VERSION is bumped when csrc/ changes
+        run: |
+          base="origin/${{ github.base_ref }}"
+          if git diff --quiet "$base" HEAD -- csrc ':(exclude)csrc/VERSION'; then
+            echo "csrc/ unchanged"
+          elif [ "$(git show "$base:csrc/VERSION" 2>/dev/null)" = "$(cat csrc/VERSION)" ]; then
+            echo "::error::csrc/ changed but csrc/VERSION is still $(cat csrc/VERSION)"; exit 1
+          else
+            echo "csrc/VERSION $(git show "$base:csrc/VERSION" 2>/dev/null || echo none) -> $(cat csrc/VERSION)"
+          fi
+
+  build:
+    name: build (${{ matrix.variant.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          # glibc 2.28 (manylinux_2_28 / Rocky 8), so the library loads on any newer Linux
+          - {name: linux-x86_64, image: "quay.io/pypa/manylinux_2_28_x86_64", gpu: "OFF"}
+          # CUDA 12.1: its PTX ISA (8.1) needs an R530 or newer driver
+          - {name: linux-x86_64-cuda, image: "nvidia/cuda:12.1.1-devel-rockylinux8", gpu: "CUDA"}
+    container: ${{ matrix.variant.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          if ! command -v cmake > /dev/null; then dnf install -y cmake gcc-c++ make > /dev/null; fi
+          cmake --version | head -1; c++ --version | head -1
+          if [ "${{ matrix.variant.gpu }}" = CUDA ]; then nvcc --version | tail -1; fi
+      - name: Build
+        run: |
+          cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release -DEXN_GPU=${{ matrix.variant.gpu }} \
+                -DCMAKE_INSTALL_PREFIX="$PWD/dist/exacutest_natives"
+          cmake --build build -j 4
+          cmake --install build
+      - name: Smoke test (host functions)
+        run: |
+          c++ -x c -std=c99 -O1 csrc/test/smoke.c -Idist/exacutest_natives/include \
+              -Ldist/exacutest_natives/lib -lexacutest_natives -lm -o smoke
+          LD_LIBRARY_PATH=dist/exacutest_natives/lib ./smoke
+      - name: Device code is PTX only
+        if: matrix.variant.gpu == 'CUDA'
+        run: |
+          cuobjdump --list-ptx dist/exacutest_natives/lib/libexacutest_natives.so
+          test "$(cuobjdump --list-elf dist/exacutest_natives/lib/libexacutest_natives.so 2>/dev/null | wc -l)" = 0
+      - name: Pack
+        run: tar -C dist -czf exacutest_natives-${{ matrix.variant.name }}.tar.gz exacutest_natives
+      - uses: actions/upload-artifact@v4
+        with:
+          name: natives-${{ matrix.variant.name }}
+          path: exacutest_natives-${{ matrix.variant.name }}.tar.gz
+          retention-days: 7
+
+  # The package's tests against the built host library.
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install gfortran
+        run: command -v gfortran || (sudo apt-get update && sudo apt-get install -y gfortran)
+      - uses: actions/download-artifact@v4
+        with:
+          name: natives-linux-x86_64
+      - name: Unpack
+        run: |
+          mkdir -p natives && tar -xzf exacutest_natives-linux-x86_64.tar.gz -C natives
+          echo "EXACUTEST_NATIVES_PATH=$PWD/natives/exacutest_natives/lib/libexacutest_natives.so" >> "$GITHUB_ENV"
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1"
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+
+  # Every native model on a GPU through the built CUDA library, against the CPU.
+  test-gpu:
+    needs: build
+    runs-on: [self-hosted, gpu, cuda, shin-compute]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: natives-*
+          merge-multiple: true
+      - name: Unpack
+        run: |
+          for v in linux-x86_64 linux-x86_64-cuda; do
+            mkdir -p "natives/$v" && tar -xzf "exacutest_natives-$v.tar.gz" -C "natives/$v"
+          done
+          echo "EXACUTEST_NATIVES_PATH=$PWD/natives/linux-x86_64/exacutest_natives/lib/libexacutest_natives.so" >> "$GITHUB_ENV"
+          echo "EXACUTEST_NATIVES_CUDA_PATH=$PWD/natives/linux-x86_64-cuda/exacutest_natives/lib/libexacutest_natives.so" >> "$GITHUB_ENV"
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1"
+      # From the root: test/gpu is a workspace member, and the root's [sources] apply.
+      - name: Instantiate the workspace
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+      - name: native_gpu_verify
+        run: julia --project=. test/native_gpu_verify.jl
+
+  # On master: release csrc/VERSION if it has no release yet. Artifacts.toml is not changed.
+  release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    needs: [build, test, test-gpu]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="natives-v$(cat csrc/VERSION)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "$tag is already released; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.v.outputs.exists == 'false'
+        with:
+          pattern: natives-*
+          path: dist
+          merge-multiple: true
+      - name: Release
+        if: steps.v.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          cd dist && sha256sum -- *.tar.gz > SHA256SUMS && cat SHA256SUMS && cd ..
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" \
+              --notes "Compiled library of the native models (csrc/ at ${GITHUB_SHA::7})." dist/*.tar.gz dist/SHA256SUMS
+          echo "Released $TAG. To use it, run \`julia csrc/pin_artifacts.jl $TAG\` and open a pull request with the new Artifacts.toml." >> "$GITHUB_STEP_SUMMARY"

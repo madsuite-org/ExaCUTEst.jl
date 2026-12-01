@@ -7,10 +7,9 @@ authors = ["Sungho Shin <sushin@mit.edu>"]
 Artifacts = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
 ExaModels = "1037b233-b668-4ce9-9b63-f9f681f55dd2"
 ExaModelsSIF = "7f0b2a4e-8c3d-4a9b-9e6f-5b2a1c9d8e01"
-ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
-KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 LazyArtifacts = "4af54fe1-eca0-43a8-85a7-787d91b784e3"
+Libdl = "8f399da3-3557-5675-b5ff-fb832c97cbdb"
 NLPModels = "a4795742-8479-5a88-8948-cc11e1c8c1a6"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 Preferences = "21216c6a-2e73-6563-6e65-726566657250"
@@ -37,6 +36,9 @@ projects = ["test/gpu"]
 # ExaModelsSIF has no release; `sif_core` is on its branch core-builder. This pin becomes a
 # version bound at its first release.
 ExaModelsSIF = {rev = "core-builder", url = "https://github.com/madsuite-org/ExaModelsSIF.jl.git"}
+# ExaModels main: the oracle fixes the native models need (#388, #390) and buffered
+# subexpressions on the CUDA tier (#387) are in no release. Overrides ExaModelsSIF's pin.
+ExaModels = {rev = "79e8e2fab49e786b742e1ad212c39258d6440720", url = "https://github.com/madsuite-org/ExaModels.jl.git"}
 
 [compat]
 AMDGPU = "2"
@@ -45,9 +47,7 @@ CUTEst = "1.4.0"
 ExaModels = "0.15"
 ExaModelsCompiler = "0.4"
 ExaModelsSIF = "0.1"
-ForwardDiff = "1"
 JSON = "0.21, 1"
-KernelAbstractions = "0.9, 0.10"
 Metal = "1.9"
 NLPModels = "0.21.12"
 oneAPI = "2"
