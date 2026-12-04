@@ -41,7 +41,7 @@ cnlp install cutest@nightly        # https://cnlplib.madsuite.org
 cnlp solve @cutest:rosenbr
 ```
 
-From Julia, through [CNLPLib.jl](https://github.com/madsuite-org/CNLPLib.jl):
+From Julia, through [CNLPLib.jl](https://github.com/madsuite-org/cnlplib/tree/main/interfaces/CNLPLib.jl):
 
 ```julia
 using CNLPLib, MadNLP
