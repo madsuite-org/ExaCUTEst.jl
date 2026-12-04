@@ -13,8 +13,15 @@ function _natives_libpath(kind::Symbol)
     haskey(ENV, env) && return ENV[env]
     p = @load_preference(pref, nothing)
     p === nothing || return String(p)
-    return joinpath(_artifact_root(art), "exacutest_natives", "lib", "libexacutest_natives.so")
+    return joinpath(_artifact_root(art), "exacutest_natives", "lib", _NATIVES_FILE)
 end
+
+# libexacutest_natives.so, .dylib or .dll
+const _NATIVES_FILE = "libexacutest_natives." * Libdl.dlext
+# where a bundled library carries it: lib/julia, next to its Julia runtime, or bin/ on Windows,
+# where the runtime's DLLs are
+_bundled_natives_dir(root::AbstractString) =
+    Sys.iswindows() ? joinpath(root, "bin") : joinpath(root, "lib", "julia")
 
 """
     set_natives_path(path; cuda = false)
@@ -37,7 +44,7 @@ end
 # `CompiledLib` (a core built for ExaModelsCompiler, see `_native_core`) is what a compiled
 # library calls. It must pass `juliac --trim`, so it reaches no artifact or preference code:
 # it opens EXACUTEST_NATIVES_PATH if set, else the copy a bundled library carries, else
-# `libexacutest_natives.so` from the library search path, and has host functions only (a compiled device tier evaluates oracles on the
+# `libexacutest_natives.<dlext>` from the library search path, and has host functions only (a compiled device tier evaluates oracles on the
 # host).
 struct PathLib end
 struct CompiledLib end
@@ -60,12 +67,12 @@ end
 _natives_handle(::PathLib, kind::Symbol) =
     _open_natives(kind === :cuda ? _CUDA_HANDLE : _HOST_HANDLE, _natives_libpath(kind)::String)
 # A bundled library (`compile_all(...; bundle = true)`) carries the host library in its
-# lib/julia, next to its Julia runtime, whose Sys.BINDIR is the bundle's bin.
+# lib/julia (bin/ on Windows), next to its Julia runtime, whose Sys.BINDIR is the bundle's bin.
 function _compiled_natives_path()
     p = get(ENV, "EXACUTEST_NATIVES_PATH", "")
     isempty(p) || return p
-    b = joinpath(Sys.BINDIR, "..", "lib", "julia", "libexacutest_natives.so")
-    return isfile(b) ? b : "libexacutest_natives.so"
+    b = joinpath(_bundled_natives_dir(joinpath(Sys.BINDIR, "..")), _NATIVES_FILE)
+    return isfile(b) ? b : _NATIVES_FILE
 end
 _natives_handle(::CompiledLib, ::Symbol) = _open_natives(_COMPILED_HANDLE, _compiled_natives_path())
 

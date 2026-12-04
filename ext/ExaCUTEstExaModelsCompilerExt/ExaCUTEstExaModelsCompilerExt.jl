@@ -77,9 +77,11 @@ function ExaModelsCompiler.compile_all(
     end
     r = compile_library(path, models...; kwargs...)
     # The native models call the host native library (see natives_lib.jl). A bundle carries
-    # it in lib/julia, where a compiled model looks for it, so the bundle is self-contained.
+    # it in lib/julia (bin/ on Windows), where a compiled model looks for it, so the bundle is
+    # self-contained.
     if get(kwargs, :bundle, false) && any(p -> last(p) in native, pairs)
-        cp(ExaCUTEst._natives_libpath(:host), joinpath(r.outdir, "lib", "julia", "libexacutest_natives.so"); force = true)
+        cp(ExaCUTEst._natives_libpath(:host),
+           joinpath(ExaCUTEst._bundled_natives_dir(r.outdir), ExaCUTEst._NATIVES_FILE); force = true)
     end
     return r
 end

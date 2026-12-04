@@ -1,6 +1,7 @@
 # The compiled library of the native models' external Fortran (csrc/), versioned on its own
 # by csrc/VERSION. Built for the host and for CUDA (PTX only, so one build serves every NVIDIA
-# GPU from Volta on), smoke-tested, and tested with the package on the CPU and on a GPU. On
+# GPU from Volta on) on Linux x86_64, for the host on Linux aarch64, macOS arm64 and Windows
+# x86_64, smoke-tested, and tested with the package on the CPU and on a GPU. On
 # master, a csrc/VERSION that has no release yet is released as natives-v<VERSION>. Pinning a
 # release in Artifacts.toml is a separate, manual step: julia csrc/pin_artifacts.jl natives-vN
 name: Natives
@@ -40,30 +41,43 @@ jobs:
 
   build:
     name: build (${{ matrix.variant.name }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.variant.os }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         variant:
           # glibc 2.28 (manylinux_2_28 / Rocky 8), so the library loads on any newer Linux
-          - {name: linux-x86_64, image: "quay.io/pypa/manylinux_2_28_x86_64", gpu: "OFF"}
+          - {name: linux-x86_64, os: ubuntu-latest, image: "quay.io/pypa/manylinux_2_28_x86_64", gpu: "OFF"}
           # CUDA 12.1: its PTX ISA (8.1) needs an R530 or newer driver
-          - {name: linux-x86_64-cuda, image: "nvidia/cuda:12.1.1-devel-rockylinux8", gpu: "CUDA"}
+          - {name: linux-x86_64-cuda, os: ubuntu-latest, image: "nvidia/cuda:12.1.1-devel-rockylinux8", gpu: "CUDA"}
+          - {name: linux-aarch64, os: ubuntu-24.04-arm, image: "quay.io/pypa/manylinux_2_28_aarch64", gpu: "OFF"}
+          # no container: macOS 12 or newer, and MSVC with its runtime linked in statically
+          - {name: macos-aarch64, os: macos-latest, image: "", gpu: "OFF", cmake: "-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"}
+          - {name: windows-x86_64, os: windows-latest, image: "", gpu: "OFF"}
     container: ${{ matrix.variant.image }}
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: |
           if ! command -v cmake > /dev/null; then dnf install -y cmake gcc-c++ make > /dev/null; fi
-          cmake --version | head -1; c++ --version | head -1
+          cmake --version | head -1; if command -v c++ > /dev/null; then c++ --version | head -1; fi
           if [ "${{ matrix.variant.gpu }}" = CUDA ]; then nvcc --version | tail -1; fi
       - name: Build
         run: |
           cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release -DEXN_GPU=${{ matrix.variant.gpu }} \
+                -DEXN_SMOKE=${{ startsWith(matrix.variant.name, 'linux-') && 'OFF' || 'ON' }} ${{ matrix.variant.cmake }} \
                 -DCMAKE_INSTALL_PREFIX="$PWD/dist/exacutest_natives"
-          cmake --build build -j 4
-          cmake --install build
+          cmake --build build -j 4 --config Release
+          cmake --install build --config Release
+          ls -l dist/exacutest_natives/lib
+      - name: Smoke test (host functions, built with the library)
+        if: "!startsWith(matrix.variant.name, 'linux-')"
+        run: build/out/exn_smoke
       - name: Smoke test (host functions)
+        if: startsWith(matrix.variant.name, 'linux-')
         run: |
           c++ -x c -std=c99 -O1 csrc/test/smoke.c -Idist/exacutest_natives/include \
               -Ldist/exacutest_natives/lib -lexacutest_natives -lm -o smoke
@@ -84,17 +98,24 @@ jobs:
   # The package's tests against the built host library.
   test:
     needs: build
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux-x86_64, os: ubuntu-latest}
+          - {platform: linux-aarch64, os: ubuntu-24.04-arm}
     steps:
       - uses: actions/checkout@v4
       - name: Install gfortran
         run: command -v gfortran || (sudo apt-get update && sudo apt-get install -y gfortran)
       - uses: actions/download-artifact@v4
         with:
-          name: natives-linux-x86_64
+          name: natives-${{ matrix.platform }}
       - name: Unpack
         run: |
-          mkdir -p natives && tar -xzf exacutest_natives-linux-x86_64.tar.gz -C natives
+          mkdir -p natives && tar -xzf exacutest_natives-${{ matrix.platform }}.tar.gz -C natives
           echo "EXACUTEST_NATIVES_PATH=$PWD/natives/exacutest_natives/lib/libexacutest_natives.so" >> "$GITHUB_ENV"
       - uses: julia-actions/setup-julia@v2
         with:
