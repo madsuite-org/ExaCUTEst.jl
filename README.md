@@ -181,7 +181,7 @@ dependency's own `[sources]`:
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/madsuite-org/ExaModels.jl", rev = "79e8e2fab49e786b742e1ad212c39258d6440720")
+Pkg.add(url = "https://github.com/madsuite-org/ExaModels.jl", rev = "2bd8054526b39312b7555f323112b311b0e772ac")
 Pkg.add(url = "https://github.com/madsuite-org/ExaModelsSIF.jl", rev = "core-builder")
 Pkg.add(url = "https://github.com/madsuite-org/ExaCUTEst.jl")
 ```

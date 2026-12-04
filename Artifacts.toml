@@ -1,18 +1,52 @@
-[exacutest_natives]
+[[exacutest_natives]]
+arch = "x86_64"
 git-tree-sha1 = "1e6ca4594a87da858b25944e7b887ea0486caeb9"
 lazy = true
+libc = "glibc"
+os = "linux"
 
     [[exacutest_natives.download]]
-    sha256 = "4d34679af28842295d755b8e125d39c681936750bef0488520db008c31138800"
-    url = "https://github.com/madsuite-org/ExaCUTEst.jl/releases/download/natives-v1/exacutest_natives-linux-x86_64.tar.gz"
-
-[exacutest_natives_cuda]
-git-tree-sha1 = "ad52a311278e313cbdad3d2afc72dee122911d02"
+    sha256 = "1d77a3e1247f4ea28de4894206c87910adb60c24cbf13f8d840ba2de0c5bb411"
+    url = "https://github.com/madsuite-org/ExaCUTEst.jl/releases/download/natives-v2/exacutest_natives-linux-x86_64.tar.gz"
+[[exacutest_natives]]
+arch = "aarch64"
+git-tree-sha1 = "04ae0c28e50f5529daf77f3fcb6f2726e55dbef6"
 lazy = true
+libc = "glibc"
+os = "linux"
+
+    [[exacutest_natives.download]]
+    sha256 = "3f66555df98f4eb2a19f02082b984c011735b5a628890328becff39787b6e957"
+    url = "https://github.com/madsuite-org/ExaCUTEst.jl/releases/download/natives-v2/exacutest_natives-linux-aarch64.tar.gz"
+[[exacutest_natives]]
+arch = "aarch64"
+git-tree-sha1 = "8c84ef6e4a060ce80f566384f3a6dd5ad773bc3d"
+lazy = true
+os = "macos"
+
+    [[exacutest_natives.download]]
+    sha256 = "e02105f3dffc2e85152084f580a9757f3c78b5d1ee3aa80d8a6433d67c5e46bd"
+    url = "https://github.com/madsuite-org/ExaCUTEst.jl/releases/download/natives-v2/exacutest_natives-macos-aarch64.tar.gz"
+[[exacutest_natives]]
+arch = "x86_64"
+git-tree-sha1 = "bdf52fc55cb3dadf39c2d864003e73d160756627"
+lazy = true
+os = "windows"
+
+    [[exacutest_natives.download]]
+    sha256 = "d863649a8297032a0c99b80b48faadd8c0d816cfa4722e9c9813bb4b67b9bf22"
+    url = "https://github.com/madsuite-org/ExaCUTEst.jl/releases/download/natives-v2/exacutest_natives-windows-x86_64.tar.gz"
+
+[[exacutest_natives_cuda]]
+arch = "x86_64"
+git-tree-sha1 = "c4a32ec8270b5172b02845326e14909d1b700b78"
+lazy = true
+libc = "glibc"
+os = "linux"
 
     [[exacutest_natives_cuda.download]]
-    sha256 = "c9667537586a3a3def29dd80505354329a36274316b1bb4983d0bb674819d9b8"
-    url = "https://github.com/madsuite-org/ExaCUTEst.jl/releases/download/natives-v1/exacutest_natives-linux-x86_64-cuda.tar.gz"
+    sha256 = "95db92377af40289b05b0d0f5261143c91fc87869db37c0292a2e9e4736aa8c5"
+    url = "https://github.com/madsuite-org/ExaCUTEst.jl/releases/download/natives-v2/exacutest_natives-linux-x86_64-cuda.tar.gz"
 
 [maros-meszaros]
 git-tree-sha1 = "8be9528187cd8b76df8791670a1160e8c232edcd"
