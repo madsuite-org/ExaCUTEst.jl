@@ -1,6 +1,6 @@
 name = "ExaCUTEst"
 uuid = "9cb3a1db-3fb4-4d49-92ce-e401df6f29bb"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["Sungho Shin <sushin@mit.edu>"]
 
 [deps]

@@ -186,6 +186,7 @@ jobs:
           TAG: ${{ steps.v.outputs.tag }}
         run: |
           cd dist && sha256sum -- *.tar.gz > SHA256SUMS && cat SHA256SUMS && cd ..
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" \
+          # not the latest release: `cnlp install cutest` takes the latest, which is a version of the library
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --latest=false \
               --notes "Compiled library of the native models (csrc/ at ${GITHUB_SHA::7})." dist/*.tar.gz dist/SHA256SUMS
           echo "Released $TAG. To use it, run \`julia csrc/pin_artifacts.jl $TAG\` and open a pull request with the new Artifacts.toml." >> "$GITHUB_STEP_SUMMARY"
