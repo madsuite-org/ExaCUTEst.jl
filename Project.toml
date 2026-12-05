@@ -38,7 +38,7 @@ projects = ["test/gpu"]
 ExaModelsSIF = {rev = "core-builder", url = "https://github.com/madsuite-org/ExaModelsSIF.jl.git"}
 # ExaModels main: the oracle fixes the native models need (#388, #390) and buffered
 # subexpressions on the CUDA tier (#387) are in no release. Overrides ExaModelsSIF's pin.
-ExaModels = {rev = "79e8e2fab49e786b742e1ad212c39258d6440720", url = "https://github.com/madsuite-org/ExaModels.jl.git"}
+ExaModels = {rev = "2bd8054526b39312b7555f323112b311b0e772ac", url = "https://github.com/madsuite-org/ExaModels.jl.git"}
 
 [compat]
 AMDGPU = "2"
